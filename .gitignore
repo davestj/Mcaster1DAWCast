@@ -1,0 +1,15 @@
+/target/
+/dist/
+.DS_Store
+.env
+.env.*
+*.local.md
+*.log
+/.claude/
+# sound files and signing material never enter the repo
+*.wav
+*.aiff
+*.p12
+*.pfx
+*.key
+*.cer
