@@ -2,10 +2,15 @@
 
 A digital audio workstation in Rust: multitrack, loops, wave editing and mastering in one program.
 
-**Being rewritten from scratch. There is nothing to download or run yet.** The earlier C++/Qt version has been retired.
+**An early alpha, rewritten from scratch.** Downloads for macOS, Windows and Linux: <https://mcaster1.com/mcaster1dawcast/>.
 
-Planned: multitrack recording and mixing, a sample-level wave editor, loops and MIDI, Audio Unit and VST3 plugins, our own MC1
-plugins, a mode for podcasts, and export to WAV, FLAC, MP3, Ogg Opus, M4A and more. macOS first, then Windows and Linux. See
-[docs/PLAN.md](docs/PLAN.md).
+- **Works today:** many tracks, recording over what plays, splitting, moving, trimming and fading clips, undo, Audio Unit and VST3
+  effects on the master, recovery after a crash, and export as WAV, AIFF, FLAC, ALAC (macOS), MP3, M4A, Ogg Opus, Ogg Vorbis and AAC
+  with tags, cover and a loudness target.
+- **Planned:** a sample-level wave editor, loops and MIDI, our own MC1 plugins, a mode for podcasts, publishing. See
+  [docs/PLAN.md](docs/PLAN.md).
+
+Build: Rust, then `tools/build-codecs.sh` once and `cargo build --release`. `packaging/` makes the installers, on a Mac, for all
+three systems.
 
 Part of Mcaster1, by MediaCast One. License: [GPL-3.0-or-later](LICENSE).

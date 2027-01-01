@@ -3,13 +3,12 @@
 Digital audio workstation in Rust. Plan and decisions: `docs/PLAN.md`. Notes that don't belong in this public repo: `docs/NOTES.local.md`.
 The C++ app in `../Mcaster1DAWCast_OLD` is a read-only reference and holds the old history. Never push from there.
 
-## State: phase 0, 2.0.3-alpha
+## State: phase 0, 2.0.4-alpha
 
 Works: files on tracks (WAV, AIFF, FLAC, MP3, M4A, Ogg Vorbis and Opus), moving, splitting, trimming, fades, undo, volume, pan,
 mute, solo, recording while the rest plays, choice of devices, AU and VST3 on the master, projects, recovery after a crash, export
 as WAV, AIFF, FLAC, ALAC, MP3, M4A, Opus, Vorbis and AAC with tags and cover.
-Open: LANDR audibly mastering a song (needs the license key entered). Of phase 1: one hour of recording without a gap, a loudness
-target, whether a take lands exactly on the beat (needs a cable or a person), trying mouse and keyboard by hand.
+Open: LANDR audibly mastering a song (needs the license key entered). Of phase 1: long recordings (later, with an external drive), whether a take lands exactly on the beat (needs a cable or a person).
 Limits for now: whole files are kept in memory; projects are always 48 kHz; exported WAV and M4A end at 4 GB.
 
 ## Commands
@@ -24,7 +23,16 @@ Limits for now: whole files are kept in memory; projects are always 48 kHz; expo
 
     DAWCAST_HOME=/tmp/x $B a.wav --input "Loopback Audio" --record 8 --shot out.png    # never the user's settings or microphone
 
+## Release (small steps, often; manual smoke tests come after it)
+
+1. Raise the version in `Cargo.toml`, `VERSION.txt` and here, commit, push. `gh run watch`: tests on three systems.
+2. `packaging/macos/package.sh`, `packaging/debian/package.sh`, `packaging/windows/package.sh`: signed installers in `dist/`. The
+   Windows one opens a window for the PIN of the YubiKey; only Dave types it.
+3. In `../ansible`: `pull-dawcast.yml`, then `deploy-dawcast.yml -e '{"notes": "..."}'`. The page is `html/mcaster1dawcast/`.
+
 ## Layout
+
+- `app/src/tests.rs`: tests that use the window with a pointer and a keyboard. Every new control or gesture gets one.
 
 - `core`: project and undo. `engine`: decoding, mixing, playing, export; playing and export share `mix` and `master`.
 - `host`, `audio`: copied from Mcaster1MovieMate on 2027-01-01. `engine/src/resample.rs` is from Mcaster1DSPEncoder2, the decoder from

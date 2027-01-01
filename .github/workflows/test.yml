@@ -1,0 +1,94 @@
+# Runs every automated test on all three systems. Installers are built and signed on a Mac, see packaging/.
+name: Tests
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  TESTED: -p dawcast-core -p dawcast-engine -p mcaster1dawcast
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            third_party
+            ~/.cargo/registry
+            target
+          key: macos-${{ hashFiles('Cargo.lock', 'tools/build-codecs.sh') }}
+      - run: tools/build-codecs.sh > /dev/null
+      - run: cargo test --locked $TESTED
+
+  # Also builds the Windows programs, as the installer is built: with MinGW, not on Windows.
+  linux:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            third_party
+            ~/.cargo/registry
+            target
+          key: linux-${{ hashFiles('Cargo.lock', 'tools/build-codecs.sh') }}
+      - run: sudo apt-get update -q && sudo apt-get install -qy libasound2-dev libfdk-aac2 mingw-w64 ffmpeg libxkbcommon-dev libwayland-dev
+      - run: rustup update stable --no-self-update && rustup target add x86_64-pc-windows-gnu
+      - run: tools/build-codecs.sh > /dev/null
+      - run: cargo test --locked $TESTED
+      - name: Export with the finished program, and read it with FFmpeg
+        run: |
+          cargo build --locked --release -p mcaster1dawcast
+          ffmpeg -v error -f lavfi -i "sine=440:duration=5" -ar 48000 -ac 2 in.wav
+          for f in wav aiff flac mp3 m4a opus ogg aac; do
+            target/release/mcaster1dawcast in.wav --loudness -16 --render out.$f
+            ffprobe -v error -show_entries stream=codec_name,sample_rate:format=duration -of csv=p=0 out.$f
+          done
+      - run: tools/build-codecs.sh x86_64-w64-mingw32 > /dev/null
+      - name: Build the tests for Windows
+        run: |
+          cargo build --locked --release -p mcaster1dawcast --target x86_64-pc-windows-gnu
+          cargo test --locked $TESTED --target x86_64-pc-windows-gnu --no-run --message-format=json > built.json
+          mkdir windows
+          jq -r 'select(.profile.test == true and .executable) | .executable' built.json | xargs -I{} cp {} windows/
+          cp target/x86_64-pc-windows-gnu/release/mcaster1dawcast.exe third_party/x86_64-w64-mingw32/bin/libfdk-aac-2.dll windows/
+          mv windows/libfdk-aac-2.dll windows/fdk-aac.dll
+          ls -l windows
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: windows
+          retention-days: 3
+
+  windows:
+    needs: linux
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: windows
+      - name: Run the tests
+        run: |
+          for t in *-*.exe; do echo "== $t"; ./$t; done
+      - name: Export with the finished program
+        run: |
+          python - <<'P'
+          import math, struct, wave
+          w = wave.open("in.wav", "wb"); w.setnchannels(2); w.setsampwidth(2); w.setframerate(48000)
+          w.writeframes(b"".join(struct.pack("<hh", *[int(9000 * math.sin(i / 17))] * 2) for i in range(240000)))
+          P
+          for f in wav aiff flac mp3 m4a opus ogg aac; do ./mcaster1dawcast.exe in.wav --loudness -16 --render out.$f; ls -l out.$f; done

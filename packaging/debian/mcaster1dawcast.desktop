@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Mcaster1DAWCast
+GenericName=Digital audio workstation
+Comment=Record, edit and mix sound
+Exec=mcaster1dawcast
+Icon=mcaster1dawcast
+Terminal=false
+Categories=AudioVideo;Audio;AudioVideoEditing;Recorder;
+Keywords=daw;record;mix;multitrack;wave;podcast;
+StartupNotify=true
