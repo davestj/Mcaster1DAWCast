@@ -78,3 +78,20 @@ fn a_stopped_export_leaves_nothing() {
     assert!(export(&p, &sounds, &file, &wav(Depth::Int16), |_| false).is_err());
     assert!(!file.exists() && !file.with_extension("wav-part").exists());
 }
+
+#[test]
+fn fades_are_heard() {
+    let (mut p, sounds, clip) = one(&[[0.5, 0.5]; 2_000]);
+    let c = p.clip_mut(clip).unwrap();
+    c.set_fade_in(1_000);
+    c.set_fade_out(500);
+    let mut out = vec![0.0; 4_000];
+    // In two blocks: a fade goes on across them.
+    let (a, b) = out.split_at_mut(1_400);
+    mix(&p, &sounds, 0, a);
+    mix(&p, &sounds, 700, b);
+    let at = |frame: usize| out[frame * 2];
+    assert!(at(0) == 0.0 && at(1_200) == 0.5 && at(1_999) < 0.01);
+    assert!((at(500) - 0.353_55).abs() < 1e-3 && (at(1_750) - 0.353_55).abs() < 1e-3);
+    assert!((1..1_000).all(|i| at(i) > at(i - 1)), "no step between blocks");
+}

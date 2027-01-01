@@ -4,6 +4,8 @@
 mod app;
 mod brand;
 mod controls;
+mod keep;
+mod record;
 mod timeline;
 
 use std::path::{Path, PathBuf};
@@ -23,6 +25,12 @@ pub struct Options {
     pub shot: Option<PathBuf>,
     /// Play silently for so many seconds, then report and quit.
     pub play: Option<f32>,
+    /// Record for so many seconds while playing silently, then quit.
+    pub record: Option<f32>,
+    /// Id or part of the name of the input.
+    pub input: Option<String>,
+    /// Bring back unsaved work without asking.
+    pub recover: bool,
     /// Export without a window; the ending of the file decides the format.
     pub render: Option<PathBuf>,
     pub bits: Option<u32>,
@@ -45,6 +53,9 @@ fn options() -> Result<Options> {
             "--shot" => o.shot = Some(next()?.into()),
             "--play" => o.play = Some(next()?.parse()?),
             "--render" => o.render = Some(next()?.into()),
+            "--record" => o.record = Some(next()?.parse()?),
+            "--input" => o.input = Some(next()?),
+            "--recover" => o.recover = true,
             "--bits" => o.bits = Some(next()?.parse()?),
             "--kbps" => o.kbps = Some(next()?.parse()?),
             "--rate" => o.rate = Some(next()?.parse()?),
@@ -118,7 +129,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let native = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size(o.size.unwrap_or([1280.0, 760.0])).with_min_inner_size([900.0, 560.0]).with_active(o.shot.is_none() && o.play.is_none()),
+        viewport: egui::ViewportBuilder::default().with_inner_size(o.size.unwrap_or([1280.0, 760.0])).with_min_inner_size([1040.0, 560.0]).with_active(o.shot.is_none() && o.play.is_none() && o.record.is_none()),
         ..Default::default()
     };
     let run = eframe::run_native(

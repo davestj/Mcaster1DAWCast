@@ -78,6 +78,12 @@ impl Player {
         self.from + (played as u64).saturating_sub(self.late)
     }
 
+    /// The place that is heard at a moment on the clock of recordings. Unknown until sound has started.
+    pub fn place_at(&self, nanos: i64) -> Option<i64> {
+        let seconds = (nanos - self.output.started()?) as f64 / 1e9;
+        Some(self.from as i64 - self.late as i64 + (seconds * f64::from(self.rate)).round() as i64)
+    }
+
     /// Level and peak of both sides, since last asked.
     pub fn levels(&self) -> [(f32, f32); 2] {
         self.output.levels()

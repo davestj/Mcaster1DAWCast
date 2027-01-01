@@ -38,7 +38,7 @@ fn symbol(p: vec2f) -> f32 {
         case 1: { return play(p) - 0.03; }
         case 2: { return box2(p, vec2f(0.27)) - 0.04; }
         case 3: { return min(play(vec2f(-p.x - 0.06, p.y)), box2(p + vec2f(0.42, 0.0), vec2f(0.055, 0.34))) - 0.02; }
-        default: { return min(box2(p - vec2f(0.19, 0.0), vec2f(0.1, 0.33)), box2(p + vec2f(0.19, 0.0), vec2f(0.1, 0.33))) - 0.02; }
+        default: { return length(p) - 0.33; }
     }
 }
 

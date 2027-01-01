@@ -23,9 +23,53 @@ pub struct Clip {
     pub offset: u64,
     pub length: u64,
     pub start: u64,
+    /// Frames until it is at full volume, and frames in which it goes silent.
+    #[serde(default)]
+    pub fade_in: u64,
+    #[serde(default)]
+    pub fade_out: u64,
 }
 
+/// A clip can't be made shorter than this.
+pub const SHORTEST: u64 = 480;
+
 impl Clip {
+    /// How loud a frame is, counted from the start of the clip. Two clips that fade over each other stay equally loud.
+    pub fn volume(&self, at: u64) -> f32 {
+        let part = |done: u64, all: u64| if done >= all { 1.0 } else { (done as f32 / all as f32 * std::f32::consts::FRAC_PI_2).sin() };
+        part(at, self.fade_in) * part(self.length.saturating_sub(at), self.fade_out)
+    }
+
+    fn fit_fades(&mut self) {
+        self.fade_in = self.fade_in.min(self.length);
+        self.fade_out = self.fade_out.min(self.length - self.fade_in);
+    }
+
+    pub fn set_fade_in(&mut self, frames: u64) {
+        self.fade_in = frames.min(self.length - self.fade_out);
+    }
+
+    pub fn set_fade_out(&mut self, frames: u64) {
+        self.fade_out = frames.min(self.length - self.fade_in);
+    }
+
+    /// Moves the beginning. The sound stays where it is, and comes back when the clip gets longer again.
+    pub fn trim_start(&mut self, to: u64) {
+        let first = self.start.saturating_sub(self.offset);
+        let to = to.clamp(first, (self.end().saturating_sub(SHORTEST)).max(first));
+        self.length = self.end() - to;
+        self.offset = self.offset + to - self.start;
+        self.start = to;
+        self.fit_fades();
+    }
+
+    /// Moves the end, at most to that of the file, which has `all` frames.
+    pub fn trim_end(&mut self, to: u64, all: u64) {
+        let most = all.saturating_sub(self.offset).max(1);
+        self.length = to.saturating_sub(self.start).clamp(SHORTEST.min(most), most);
+        self.fit_fades();
+    }
+
     pub fn end(&self) -> u64 {
         self.start + self.length
     }
@@ -114,7 +158,7 @@ impl Project {
     pub fn add_file(&mut self, file: &Path, length: u64, start: u64) -> u64 {
         let (track, clip) = (self.id(), self.id());
         let name = file.file_stem().map_or_else(|| "Track".into(), |n| n.to_string_lossy().into_owned());
-        let clips = vec![Clip { id: clip, file: file.to_owned(), offset: 0, length, start }];
+        let clips = vec![Clip { id: clip, file: file.to_owned(), offset: 0, length, start, fade_in: 0, fade_out: 0 }];
         self.tracks.push(Track { id: track, name, gain: 0.0, pan: 0.0, mute: false, solo: false, clips });
         clip
     }
@@ -136,9 +180,12 @@ impl Project {
             let Some(i) = t.clips.iter().position(|c| c.id == clip && c.start < at && at < c.end()) else { continue };
             let left = &mut t.clips[i];
             let cut = at - left.start;
-            let right = Clip { id, offset: left.offset + cut, length: left.length - cut, start: at, file: left.file.clone() };
+            let right = Clip { id, offset: left.offset + cut, length: left.length - cut, start: at, file: left.file.clone(), fade_in: 0, fade_out: left.fade_out };
             left.length = cut;
+            left.fade_out = 0;
+            left.fit_fades();
             t.clips.insert(i + 1, right);
+            t.clips[i + 1].fit_fades();
             self.next += 1;
             return true;
         }
@@ -226,6 +273,35 @@ mod tests {
         assert_eq!((c[1].start, c[1].length, c[1].offset), (333, 717, 283));
         assert_ne!(c[0].id, c[1].id);
         assert_eq!(p.length(), 1050);
+    }
+
+    #[test]
+    fn trimming_keeps_the_sound_in_place() {
+        let mut c = Clip { id: 1, file: "a".into(), offset: 100, length: 5_000, start: 1_000, fade_in: 0, fade_out: 0 };
+        c.trim_start(2_000);
+        assert_eq!((c.start, c.offset, c.length), (2_000, 1_100, 4_000));
+        c.trim_start(0);
+        assert_eq!((c.start, c.offset, c.length), (900, 0, 5_100), "no further than the file begins");
+        c.trim_end(99_999, 6_000);
+        assert_eq!(c.length, 6_000, "no further than the file ends");
+        c.set_fade_in(4_000);
+        c.set_fade_out(4_000);
+        assert_eq!((c.fade_in, c.fade_out), (4_000, 2_000));
+        c.trim_start(u64::MAX);
+        assert_eq!(c.length, SHORTEST);
+        assert!(c.fade_in + c.fade_out <= c.length);
+        assert_eq!(c.volume(0), 0.0);
+    }
+
+    #[test]
+    fn crossing_fades_stay_equally_loud() {
+        let clip = |fade_in, fade_out| Clip { id: 1, file: "a".into(), offset: 0, length: 1_000, start: 0, fade_in, fade_out };
+        let (a, b) = (clip(0, 1_000), clip(1_000, 0));
+        for at in [0, 100, 500, 999] {
+            let power = a.volume(at).powi(2) + b.volume(at).powi(2);
+            assert!((power - 1.0).abs() < 1e-5, "{at}: {power}");
+        }
+        assert_eq!(clip(0, 0).volume(0), 1.0);
     }
 
     #[test]

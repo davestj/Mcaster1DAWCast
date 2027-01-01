@@ -9,9 +9,11 @@ use std::time::{Duration, Instant};
 use dawcast_core::{History, Project};
 use dawcast_engine::{Format as FileFormat, OutputSettings, Player, Rack, Sound, Sounds, Target, export, launch};
 use dawcast_host::{Format, Found, Status};
-use eframe::egui::{self, Align, Color32, Layout, Panel, RichText, Ui, vec2};
+use eframe::egui::{self, Align, Layout, Panel, RichText, Ui, vec2};
 
 use crate::controls::{self, Kind};
+use crate::keep::{self, Keeper, Rescue, Settings};
+use crate::record::Recorder;
 use crate::{Options, brand, timeline};
 
 const LANDR: &str = "aufx:Mstr:LNDR";
@@ -64,6 +66,17 @@ pub struct App {
     closing: bool,
     begun: Instant,
     gaps: u64,
+    pub recorder: Recorder,
+    /// Keeps unsaved work; runs of tests have none unless they ask for it.
+    keeper: Option<Keeper>,
+    kept: Instant,
+    /// Unsaved work of a run that crashed.
+    rescue: Option<(PathBuf, Rescue)>,
+    /// The window was to be closed with unsaved work; what the user said.
+    leaving: bool,
+    leave: bool,
+    /// The recording of a test has begun.
+    recorded: bool,
 }
 
 impl App {
@@ -71,6 +84,14 @@ impl App {
         let news = channel();
         let to = news.0.clone();
         std::thread::spawn(move || to.send(News::Plugins(dawcast_host::list(None))));
+        let test = options.play.is_some() || options.shot.is_some() || options.record.is_some();
+        let mut settings = Settings::load();
+        if options.input.is_some() {
+            settings.input.clone_from(&options.input);
+        }
+        let own = !test || std::env::var_os("DAWCAST_HOME").is_some();
+        let rescue = if own { keep::left_behind() } else { None };
+        let keeper = if own { Keeper::new().map_err(|e| eprintln!("{e:#}")).ok() } else { None };
         let file = options.files.iter().find(|f| f.extension().is_some_and(|e| e == "dawcast")).cloned();
         Self {
             waiting: options.play.is_some(),
@@ -104,14 +125,21 @@ impl App {
             closing: false,
             begun: Instant::now(),
             gaps: 0,
+            recorder: Recorder::new(settings),
+            keeper,
+            kept: Instant::now(),
+            rescue,
+            leaving: false,
+            leave: false,
+            recorded: false,
         }
     }
 
-    fn say(&mut self, text: impl Into<String>) {
+    pub fn say(&mut self, text: impl Into<String>) {
         self.message = (text.into(), false);
     }
 
-    fn complain(&mut self, text: impl Into<String>) {
+    pub fn complain(&mut self, text: impl Into<String>) {
         self.message = (text.into(), true);
     }
 
@@ -131,6 +159,9 @@ impl App {
     }
 
     pub fn seek(&mut self, to: u64, done: bool) {
+        if self.recorder.busy() {
+            return;
+        }
         let plays = self.player.is_some();
         if plays && !done {
             return;
@@ -141,7 +172,7 @@ impl App {
     }
 
     pub fn toggle(&mut self) {
-        if self.player.is_some() || self.waiting {
+        if self.player.is_some() || self.waiting || self.recorder.busy() {
             self.stop();
         } else if self.project.length() > 0 {
             if self.place >= self.project.length() {
@@ -151,7 +182,30 @@ impl App {
         }
     }
 
-    fn stop(&mut self) {
+    pub fn plays(&self) -> bool {
+        self.player.is_some()
+    }
+
+    pub fn project_file(&self) -> Option<&Path> {
+        self.file.as_deref()
+    }
+
+    pub fn place_at(&self, nanos: i64) -> Option<i64> {
+        self.player.as_ref()?.place_at(nanos)
+    }
+
+    pub fn start_player(&mut self) {
+        let rack = self.rack.iter().filter(|(_, r)| r.status() == Status::Ready).map(|(i, r)| (*i, r.clone())).collect();
+        let output = OutputSettings { device: self.recorder.settings.output.clone(), ..Default::default() };
+        let silent = self.options.play.is_some() || self.options.record.is_some();
+        match Player::start(&self.project, self.sounds.clone(), rack, self.place, &output, if silent { 0.0 } else { 1.0 }) {
+            Ok(p) => (self.player, self.clipped) = (Some(p), false),
+            Err(e) => self.complain(format!("It can't play: {e:#}")),
+        }
+    }
+
+    pub fn stop(&mut self) {
+        self.end_take();
         self.place = self.playhead();
         self.gaps += self.player.as_ref().map_or(0, Player::gaps);
         self.player = None;
@@ -159,6 +213,9 @@ impl App {
     }
 
     pub fn undo(&mut self) {
+        if self.recorder.busy() {
+            return;
+        }
         self.keep_settings();
         if self.history.undo(&mut self.project) {
             self.after_history();
@@ -166,6 +223,9 @@ impl App {
     }
 
     pub fn redo(&mut self) {
+        if self.recorder.busy() {
+            return;
+        }
         if self.history.redo(&mut self.project) {
             self.after_history();
         }
@@ -202,7 +262,7 @@ impl App {
         }
     }
 
-    fn load(&mut self, file: PathBuf) {
+    pub fn load(&mut self, file: PathBuf) {
         self.loading += 1;
         let (to, rate) = (self.news.0.clone(), self.project.rate);
         std::thread::spawn(move || {
@@ -387,8 +447,18 @@ impl App {
                     self.sounds.insert(file.clone(), Arc::new(s));
                     if !self.project.tracks.iter().flat_map(|t| &t.clips).any(|c| c.file == file) {
                         self.remember();
-                        self.chosen = Some(self.project.add_file(&file, length, 0));
-                        self.fit = true;
+                        let id = self.project.add_file(&file, length, 0);
+                        self.chosen = Some(id);
+                        match self.recorder.takes.remove(&file) {
+                            // What was heard before the recording's place is there, but cut off.
+                            Some((first, from)) => {
+                                if let Some(c) = self.project.clip_mut(id) {
+                                    let hidden = (from as i64 - first).clamp(0, length as i64 - 1) as u64;
+                                    (c.offset, c.length, c.start) = (hidden, length - hidden, first.max(from as i64) as u64);
+                                }
+                            }
+                            None => self.fit = true,
+                        }
                     }
                     self.after_history();
                 }
@@ -421,18 +491,16 @@ impl App {
             self.rack.retain(|id, _| ids.contains(id));
         }
         let state = |id: &u64| self.rack.get(id).map(|r| r.status());
-        if self.waiting && self.loading == 0 && !ids.iter().any(|i| state(i) == Some(Status::Loading)) {
+        let ready = self.loading == 0 && !ids.iter().any(|i| state(i) == Some(Status::Loading));
+        self.run_recorder(ready);
+        if self.waiting && ready {
             self.waiting = false;
-            let rack = self.rack.iter().filter(|(_, r)| r.status() == Status::Ready).map(|(i, r)| (*i, r.clone())).collect();
-            match Player::start(&self.project, self.sounds.clone(), rack, self.place, &OutputSettings::default(), if self.options.play.is_some() { 0.0 } else { 1.0 }) {
-                Ok(p) => (self.player, self.clipped) = (Some(p), false),
-                Err(e) => self.complain(format!("It can't play: {e:#}")),
-            }
+            self.start_player();
         }
         if let Some(p) = &self.player {
             self.levels = p.levels();
             self.clipped |= self.levels.iter().any(|l| l.1 > 1.0);
-            let (problem, dead, ended) = (p.problem(), p.dead(), p.position() >= self.project.length());
+            let (problem, dead, ended) = (p.problem(), p.dead(), p.position() >= self.project.length() && !self.recorder.busy());
             if let Some(t) = problem {
                 self.complain(t);
             }
@@ -446,14 +514,119 @@ impl App {
             ctx.request_repaint();
         } else {
             self.levels.iter_mut().for_each(|l| *l = (l.0 * 0.8, l.1 * 0.8));
-            ctx.request_repaint_after(Duration::from_millis(if self.waiting || self.loading > 0 || self.levels[0].0 > 0.001 { 30 } else { 250 }));
+            ctx.request_repaint_after(Duration::from_millis(if self.waiting || self.loading > 0 || self.recorder.busy() || self.levels[0].0 > 0.001 { 30 } else { 250 }));
+        }
+        self.keep_work();
+        if ctx.input(|i| i.viewport().close_requested()) && !self.leave && self.keeper.is_some() && self.project != self.saved {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.leaving = true;
         }
         self.scripted(ctx);
     }
 
+    /// Every few seconds, so a crash costs next to nothing.
+    fn keep_work(&mut self) {
+        if self.kept.elapsed() < Duration::from_secs(3) || self.rescue.is_some() {
+            return;
+        }
+        self.kept = Instant::now();
+        let take = self.recorder.running();
+        let now = (self.project != self.saved || take.is_some()).then(|| Rescue { project: self.project.clone(), file: self.file.clone(), take });
+        if let Some(Err(e)) = self.keeper.as_mut().map(|k| k.keep(now)) {
+            self.complain(format!("Unsaved work can't be kept safe: {e:#}"));
+            self.keeper = None;
+        }
+    }
+
+    fn recover(&mut self, r: Rescue) {
+        self.stop();
+        self.rack.clear();
+        (self.history, self.place, self.fit) = (History::default(), 0, true);
+        (self.project, self.file) = (r.project, r.file);
+        let mut files: std::collections::HashSet<_> = self.project.tracks.iter().flat_map(|t| &t.clips).map(|c| c.file.clone()).collect();
+        if let Some((file, from)) = r.take.filter(|t| t.0.exists()) {
+            self.recorder.takes.insert(file.clone(), (from as i64, from));
+            files.insert(file);
+        }
+        files.into_iter().filter(|f| !self.sounds.contains_key(f)).collect::<Vec<_>>().into_iter().for_each(|f| self.load(f));
+        self.say("Your unsaved work is back. Save it to keep it.");
+    }
+
+    /// Questions that have to be answered first.
+    fn questions(&mut self, ctx: &egui::Context) {
+        let ask = |title: &str, text: &str, answers: &[(&str, &str)]| {
+            let mut answer = None;
+            egui::Modal::new(egui::Id::unique(title)).show(ctx, |ui| {
+                ui.set_width(400.0);
+                ui.label(brand::heading(title, 17.0));
+                ui.add_space(4.0);
+                ui.label(text);
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    for (i, (name, tip)) in answers.iter().enumerate() {
+                        let b = egui::Button::new(brand::heading(name, 13.5)).min_size(vec2(90.0, 32.0));
+                        if ui.add(if i == 0 { b.fill(brand::GOLD) } else { b }).on_hover_text(*tip).clicked() {
+                            answer = Some(i);
+                        }
+                    }
+                });
+            });
+            answer
+        };
+        if let Some((path, r)) = self.rescue.clone() {
+            let answer = if self.options.recover { Some(0) } else { ask(
+                "Recover your work?",
+                &format!("Mcaster1DAWCast ended without saving. {}{} can be brought back.", match r.project.tracks.len() { 1 => "1 track".into(), n => format!("{n} tracks") }, if r.take.is_some() { " and a recording" } else { "" }),
+                &[("Recover", "Open the project as it was"), ("Discard", "Forget the unsaved changes. Recordings stay on the disk.")],
+            ) };
+            if let Some(a) = answer {
+                self.rescue = None;
+                let mut safe = true;
+                if a == 0 {
+                    // Ours has to be written before the old one goes.
+                    safe = self.keeper.as_mut().is_some_and(|k| k.keep(Some(r.clone())).is_ok());
+                    self.recover(r);
+                    self.kept = Instant::now();
+                }
+                if safe {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+        } else if self.leaving {
+            let answers = [("Save", "Save the project, then close"), ("Don't save", "Close and lose the changes"), ("Cancel", "Keep working")];
+            match ask("Save your changes?", "This project has changes that aren't saved.", &answers) {
+                Some(0) => {
+                    self.save();
+                    self.leaving = false;
+                    self.leave = self.project == self.saved;
+                }
+                Some(1) => self.leave = true,
+                Some(_) => self.leaving = false,
+                None => {}
+            }
+            if self.leave {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+
     /// Runs for tests: play, take a picture, report, quit.
     fn scripted(&mut self, ctx: &egui::Context) {
-        if let Some(seconds) = self.options.play && self.begun.elapsed().as_secs_f32() < 60.0 {
+        if let Some(seconds) = self.options.record && self.begun.elapsed().as_secs_f32() < 60.0 {
+            if !self.recorded {
+                if !self.recorder.busy() && self.loading == 0 {
+                    self.recorded = true;
+                    self.record();
+                }
+                return;
+            }
+            if self.recording_from().is_some_and(|f| (self.playhead() - f) as f32 >= seconds * self.project.rate as f32) {
+                self.stop();
+            }
+            if self.recorder.busy() || self.loading > 0 || !self.recorder.takes.is_empty() {
+                return;
+            }
+        } else if let Some(seconds) = self.options.play && self.begun.elapsed().as_secs_f32() < 60.0 {
             let played = self.playhead() as f32 / self.project.rate as f32;
             if played < seconds && (self.player.is_some() || self.waiting) {
                 return;
@@ -464,7 +637,7 @@ impl App {
         if self.closing {
             return;
         }
-        self.closing = true;
+        (self.closing, self.leave) = (true, true);
         let gaps = self.gaps + self.player.as_ref().map_or(0, Player::gaps);
         println!("at {:.2} s, missing frames {gaps}, levels {:?}, {}", self.playhead() as f64 / f64::from(self.project.rate), self.levels, self.message.0);
         let Some(file) = self.options.shot.clone() else { return ctx.send_viewport_cmd(egui::ViewportCommand::Close) };
@@ -494,12 +667,16 @@ impl App {
             if controls::button(ui, Kind::Stop, 46.0, brand::GOLD, false, "Stop", "Stop here").clicked() {
                 self.stop();
             }
+            if controls::button(ui, Kind::Record, 46.0, brand::RED, self.recorder.busy(), "Record", "Record at the playhead while everything else plays, or stop (R)").clicked() {
+                self.record();
+            }
             ui.add_space(6.0);
             let t = self.playhead() as f64 / f64::from(self.project.rate);
             let text = format!("{:02}:{:02}:{:06.3}", t as u64 / 3600, t as u64 / 60 % 60, t % 60.0);
             ui.label(RichText::new(text).monospace().size(25.0).color(brand::GOLD)).on_hover_text("Where the playhead is: hours, minutes, seconds");
             ui.add_space(6.0);
             self.meters(ui);
+            self.devices(ui);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let gold = egui::Button::new(brand::heading("Export", 14.0).color(brand::NAVY)).fill(brand::GOLD).min_size(vec2(74.0, 32.0));
                 let ready = self.exporting.is_none() && self.loading == 0 && self.project.length() > 0;
@@ -530,7 +707,7 @@ impl App {
         let place = |level: f32| ((20.0 * level.max(1e-5).log10() + 48.0) / 51.0).clamp(0.0, 1.0);
         for (i, (level, peak)) in self.levels.iter().enumerate() {
             let row = egui::Rect::from_min_size(rect.min + vec2(0.0, i as f32 * 18.0), vec2(rect.width(), 14.0));
-            ui.painter().rect_filled(row, 3.0, Color32::from_rgb(0x06, 0x12, 0x24));
+            ui.painter().rect_filled(row, 3.0, brand::SCREEN);
             let parts = 30;
             for n in 0..parts {
                 let at = n as f32 / parts as f32;
@@ -657,5 +834,6 @@ impl eframe::App for App {
         if self.asking {
             self.ask(&ctx);
         }
+        self.questions(&ctx);
     }
 }

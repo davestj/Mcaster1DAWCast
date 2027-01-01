@@ -21,6 +21,8 @@ pub const SCALE: f32 = 0.82;
 pub const TEXT: Color32 = NAVY;
 pub const MUTED: Color32 = Color32::from_rgb(0x4b, 0x55, 0x63);
 pub const ON_NAVY: Color32 = Color32::from_rgb(0xe2, 0xe8, 0xf0);
+/// Behind meters.
+pub const SCREEN: Color32 = Color32::from_rgb(0x06, 0x12, 0x24);
 pub const WHITE: Color32 = Color32::WHITE;
 pub const LIGHT: Color32 = Color32::from_rgb(0xf8, 0xfa, 0xfc);
 pub const ACCENT_BG: Color32 = Color32::from_rgb(0xf1, 0xf5, 0xf9);

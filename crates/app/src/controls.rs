@@ -17,6 +17,7 @@ pub enum Kind {
     Play = 1,
     Stop = 2,
     Start = 3,
+    Record = 4,
 }
 
 struct Gpu {

@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-pub use dawcast_audio::OutputSettings;
+pub use dawcast_audio::{Devices, Event, Input, InputFormat, InputSettings, OutputSettings, Part, Take, watch_devices};
 use dawcast_core::{Insert, Moment, Project, gain};
 use dawcast_host::{Load, Remote};
 pub use export::export;
@@ -57,9 +57,11 @@ pub fn mix(p: &Project, sounds: &Sounds, from: u64, out: &mut [f32]) {
             let first = (c.offset + begin - c.start) as usize;
             let frames = sound.frames.get(first..).unwrap_or_default();
             let place = &mut out[(begin - from) as usize * 2..(end - from) as usize * 2];
-            for (o, f) in place.chunks_exact_mut(2).zip(frames) {
-                o[0] += f[0] * sides[0];
-                o[1] += f[1] * sides[1];
+            let (base, fades) = (begin - c.start, c.fade_in + c.fade_out > 0);
+            for (i, (o, f)) in place.chunks_exact_mut(2).zip(frames).enumerate() {
+                let v = if fades { c.volume(base + i as u64) } else { 1.0 };
+                o[0] += f[0] * sides[0] * v;
+                o[1] += f[1] * sides[1] * v;
             }
         }
     }

@@ -91,6 +91,44 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 if r.clicked() && let Some(p) = r.interact_pointer_pos() {
                     app.seek(frame(p.x), true);
                 }
+                // Narrow clips can only be moved: zoom in for the rest.
+                let wide = rect.width() > 44.0;
+                let grip = |ui: &Ui, what: &str, at: Pos2, size: egui::Vec2, cursor, tip: &str| {
+                    let r = ui.interact(Rect::from_center_size(at, size).intersect(lane), ui.scope_id().with((c.id, what)), Sense::drag()).on_hover_cursor(cursor).on_hover_text(tip);
+                    brand::name(ui, &r, &format!("{what} of {name}"));
+                    r
+                };
+                let side = vec2(9.0, rect.height());
+                let (ins, outs) = (x(c.start + c.fade_in).max(rect.left() + 7.0), x(c.end() - c.fade_out).min(rect.right() - 7.0));
+                let top = rect.top() + 6.0;
+                let grips = wide.then(|| {
+                    let sideways = egui::CursorIcon::ResizeHorizontal;
+                    [
+                        grip(ui, "Beginning", pos2(rect.left(), rect.center().y), side, sideways, "Drag to cut off or bring back the beginning"),
+                        grip(ui, "End", pos2(rect.right(), rect.center().y), side, sideways, "Drag to cut off or bring back the end"),
+                        grip(ui, "Fade in", pos2(ins, top), vec2(14.0, 14.0), egui::CursorIcon::PointingHand, "Drag right to fade in"),
+                        grip(ui, "Fade out", pos2(outs, top), vec2(14.0, 14.0), egui::CursorIcon::PointingHand, "Drag left to fade out"),
+                    ]
+                });
+                let over = grips.iter().flatten().any(|g| g.hovered() || g.dragged());
+                for (i, g) in grips.iter().flatten().enumerate() {
+                    if g.drag_started() {
+                        app.remember();
+                        app.chosen = Some(c.id);
+                    }
+                    if let Some(p) = g.interact_pointer_pos().filter(|_| g.dragged()) {
+                        let (to, all) = (frame(p.x), app.sounds.get(&c.file).map(|s| s.frames.len() as u64));
+                        if let (Some(c), Some(all)) = (app.project.clip_mut(c.id), all) {
+                            match i {
+                                0 => c.trim_start(to),
+                                1 => c.trim_end(to, all),
+                                2 => c.set_fade_in(to.saturating_sub(c.start)),
+                                _ => c.set_fade_out(c.end().saturating_sub(to)),
+                            }
+                        }
+                        app.changed();
+                    }
+                }
                 if r.drag_started() {
                     app.remember();
                     app.grabbed = c.start as f64;
@@ -104,16 +142,42 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 }
                 painter.rect_filled(rect, 6.0, if chosen { brand::WHITE } else { brand::ACCENT_BG });
                 wave(app, &painter, &c, rect, seen, heard);
+                // Outside the fades it is as loud as it was.
+                let bend = |from: f32, to: f32, flip: bool| -> Vec<Pos2> {
+                    (0..=20).map(|i| {
+                        let t = i as f32 / 20.0;
+                        let v = (if flip { 1.0 - t } else { t } * std::f32::consts::FRAC_PI_2).sin();
+                        pos2(from + (to - from) * t, rect.bottom() - 1.0 - v * (rect.height() - 2.0))
+                    }).collect()
+                };
+                for (fade, from, to, flip) in [(c.fade_in, rect.left(), x(c.start + c.fade_in), false), (c.fade_out, x(c.end() - c.fade_out), rect.right(), true)] {
+                    if fade > 0 {
+                        painter.add(egui::Shape::line(bend(from, to, flip), Stroke::new(1.8, brand::CORP_BLUE)));
+                    }
+                }
                 let line = if chosen { Stroke::new(2.0, brand::CORP_BLUE) } else { Stroke::new(1.0, brand::BORDER) };
                 painter.rect_stroke(rect, 6.0, line, StrokeKind::Inside);
-                painter.with_clip_rect(seen.shrink(4.0).intersect(painter.clip_rect())).text(seen.min + vec2(8.0, 4.0), Align2::LEFT_TOP, &name, FontId::proportional(11.5), brand::TEXT);
+                if wide && (chosen || r.hovered() || over) {
+                    for at in [ins, outs] {
+                        painter.circle(pos2(at, top), 5.0, brand::GOLD, Stroke::new(1.5, brand::NAVY));
+                    }
+                }
+                painter.with_clip_rect(seen.shrink(4.0).intersect(painter.clip_rect())).text(seen.min + vec2(18.0, 4.0), Align2::LEFT_TOP, &name, FontId::proportional(11.5), brand::TEXT);
             }
         }
-        if app.project.tracks.is_empty() {
+        if let Some(from) = app.recording_from() {
+            let (row, _) = ui.allocate_exact_size(vec2(body.width(), TRACK), Sense::hover());
+            ui.painter().rect_filled(Rect::from_min_size(row.min, vec2(HEADER, TRACK)), 0.0, brand::WHITE);
+            ui.painter().text(row.min + vec2(14.0, 12.0), Align2::LEFT_TOP, "Recording", FontId::proportional(14.0), brand::RED);
+            let lane = Rect::from_min_max(row.min + vec2(HEADER, 5.0), row.max - vec2(0.0, 5.0));
+            let block = Rect::from_min_max(pos2(x(from), lane.top()), pos2(x(app.playhead()), lane.bottom()));
+            let painter = ui.painter().with_clip_rect(lane.intersect(ui.clip_rect()));
+            painter.rect(block, 6.0, brand::ACCENT_BG, Stroke::new(2.0, brand::RED), StrokeKind::Inside);
+        } else if app.project.tracks.is_empty() {
             ui.add_space(80.0);
             ui.vertical_centered(|ui| {
                 ui.label(brand::heading("Drop sound files here", 22.0));
-                ui.label("WAV, AIFF, FLAC, MP3, M4A or Ogg. Or use Add files at the top.");
+                ui.label("WAV, AIFF, FLAC, MP3, M4A, Opus or Ogg. Or press Record at the top.");
             });
         }
     });
@@ -217,6 +281,7 @@ pub fn keys(app: &mut App, ctx: &egui::Context) {
     if pressed(M::COMMAND, Key::S) { app.save() }
     if pressed(M::NONE, Key::Space) { app.toggle() }
     if pressed(M::NONE, Key::Home) { app.seek(0, true) }
+    if pressed(M::NONE, Key::R) { app.record() }
     if pressed(M::NONE, Key::S) { app.split() }
     if pressed(M::NONE, Key::F) { app.fit = true }
     if pressed(M::NONE, Key::Delete) || pressed(M::NONE, Key::Backspace) { app.remove() }

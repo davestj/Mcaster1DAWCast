@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 dawcast-core.workspace = true
 dawcast-engine.workspace = true
 dawcast-host.workspace = true
