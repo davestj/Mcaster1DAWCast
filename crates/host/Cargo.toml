@@ -1,0 +1,54 @@
+[package]
+name = "dawcast-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+dawcast-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+vst3.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-audio-toolbox = "0.3.2"
+objc2-core-audio-types = "0.3.2"
+objc2-core-foundation = "0.3.2"
+objc2 = "0.6"
+objc2-app-kit = "0.3.2"
+objc2-foundation = "0.3.2"
+libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+png = "0.18"
+x11rb = "0.13.2"
+
+[target.'cfg(windows)'.dependencies]
+png = "0.18"
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Storage_Xps",
+    "Win32_System_Console",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[[bin]]
+name = "dawcast-plugin-host"
+path = "src/main.rs"
+
+# A plugin of our own, for the tests.
+[[example]]
+name = "test_effect"
+path = "examples/test_effect/main.rs"
+crate-type = ["cdylib"]

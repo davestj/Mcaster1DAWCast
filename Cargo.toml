@@ -1,0 +1,41 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+default-members = ["crates/app"]
+
+[workspace.package]
+version = "2.0.1-alpha"
+edition = "2024"
+rust-version = "1.95"
+authors = ["Dave St. John"]
+license = "GPL-3.0-or-later"
+publish = false
+
+# In step with Mcaster1MovieMate, where host and audio come from.
+[workspace.dependencies]
+dawcast-core = { path = "crates/core" }
+dawcast-audio = { path = "crates/audio" }
+dawcast-host = { path = "crates/host" }
+dawcast-engine = { path = "crates/engine" }
+anyhow = "1"
+base64 = "0.22"
+cpal = "0.18.2"
+eframe = { version = "0.38.1", default-features = false, features = ["wgpu", "default_fonts", "links"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+rfd = "0.18"
+rtrb = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+symphonia = { version = "0.6", default-features = false, features = ["aac", "aiff", "alac", "flac", "isomp4", "mp3", "ogg", "pcm", "vorbis", "wav"] }
+vst3 = "0.3"
+
+[profile.release]
+lto = "thin"
+strip = "debuginfo"
+
+# Sound is unusably slow without this, even while developing.
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.dev.package.dawcast-engine]
+opt-level = 3

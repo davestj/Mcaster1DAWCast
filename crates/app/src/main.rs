@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+mod app;
+mod brand;
+mod controls;
+mod timeline;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use anyhow::{Context, Result, bail};
+use dawcast_core::Project;
+use dawcast_engine::{Depth, Sound, Sounds, export};
+use eframe::egui;
+
+#[derive(Default)]
+pub struct Options {
+    pub files: Vec<PathBuf>,
+    /// Ids of plugins for the master.
+    pub plugins: Vec<String>,
+    /// Save a picture of the window and quit.
+    pub shot: Option<PathBuf>,
+    /// Play silently for so many seconds, then report and quit.
+    pub play: Option<f32>,
+    /// Export without a window.
+    pub render: Option<PathBuf>,
+    pub size: Option<[f32; 2]>,
+}
+
+fn options() -> Result<Options> {
+    let (mut o, mut args) = (Options::default(), std::env::args().skip(1));
+    while let Some(a) = args.next() {
+        let mut next = || args.next().with_context(|| format!("{a} needs a value"));
+        match a.as_str() {
+            "--plugin" => o.plugins.push(next()?),
+            "--shot" => o.shot = Some(next()?.into()),
+            "--play" => o.play = Some(next()?.parse()?),
+            "--render" => o.render = Some(next()?.into()),
+            "--size" => {
+                let text = next()?;
+                let (w, h) = text.split_once('x').context("--size wants WIDTHxHEIGHT")?;
+                o.size = Some([w.parse()?, h.parse()?]);
+            }
+            _ if a.starts_with("--") => bail!("there is no option {a}"),
+            _ => o.files.push(a.into()),
+        }
+    }
+    Ok(o)
+}
+
+/// A project from the files and plugins of the command line.
+fn gather(o: &Options) -> Result<(Project, Sounds)> {
+    let (mut p, mut sounds) = (Project::default(), Sounds::new());
+    let project = |f: &Path| f.extension().is_some_and(|e| e == "dawcast");
+    if let Some(f) = o.files.iter().find(|f| project(f)) {
+        p = Project::load(f)?;
+    }
+    for f in o.files.iter().filter(|f| !project(f)) {
+        let f = std::path::absolute(f)?;
+        let s = Arc::new(Sound::load(&f, p.rate)?);
+        p.add_file(&f, s.frames.len() as u64, 0);
+        sounds.insert(f, s);
+    }
+    for c in p.tracks.iter().flat_map(|t| &t.clips) {
+        if !sounds.contains_key(&c.file) {
+            sounds.insert(c.file.clone(), Arc::new(Sound::load(&c.file, p.rate)?));
+        }
+    }
+    if !o.plugins.is_empty() {
+        let all = dawcast_host::list(None);
+        for id in &o.plugins {
+            let f = all.iter().find(|f| f.id == *id).with_context(|| format!("the plugin {id} isn't installed"))?;
+            p.add_plugin(f.format, &f.id, &f.name);
+        }
+    }
+    Ok((p, sounds))
+}
+
+fn main() -> Result<()> {
+    dawcast_host::host_if_asked();
+    let o = options()?;
+    let (project, sounds) = gather(&o)?;
+    if let Some(out) = &o.render {
+        export(&project, &sounds, out, Depth::Int24, |_| true)?;
+        println!("{}: {:.2} s", out.display(), project.length() as f64 / f64::from(project.rate));
+        return Ok(());
+    }
+    let native = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default().with_inner_size(o.size.unwrap_or([1280.0, 760.0])).with_min_inner_size([900.0, 560.0]).with_active(o.shot.is_none() && o.play.is_none()),
+        ..Default::default()
+    };
+    let run = eframe::run_native(
+        "Mcaster1DAWCast",
+        native,
+        Box::new(move |cc| {
+            brand::apply(&cc.egui_ctx);
+            controls::install(cc.wgpu_render_state.as_ref().ok_or("there is no graphics processor")?);
+            Ok(Box::new(app::App::new(o, project, sounds)))
+        }),
+    );
+    run.map_err(|e| anyhow::anyhow!("{e}"))
+}

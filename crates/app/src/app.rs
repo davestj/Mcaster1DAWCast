@@ -1,0 +1,551 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use dawcast_core::{History, Project};
+use dawcast_engine::{Depth, OutputSettings, Player, Rack, Sound, Sounds, export, launch};
+use dawcast_host::{Format, Found, Status};
+use eframe::egui::{self, Align, Color32, Layout, Panel, RichText, Ui, vec2};
+
+use crate::controls::{self, Kind};
+use crate::{Options, brand, timeline};
+
+const LANDR: &str = "aufx:Mstr:LNDR";
+const FILES: [&str; 10] = ["wav", "aif", "aiff", "flac", "mp3", "m4a", "aac", "ogg", "oga", "mp4"];
+
+enum News {
+    Loaded(PathBuf, anyhow::Result<Sound>),
+    Plugins(Vec<Found>),
+    Exporting(f32),
+    Exported(PathBuf, anyhow::Result<()>),
+}
+
+pub struct App {
+    options: Options,
+    pub project: Project,
+    /// What is on disk, to know whether there is something to save.
+    saved: Project,
+    file: Option<PathBuf>,
+    pub sounds: Sounds,
+    pub history: History,
+    pub chosen: Option<u64>,
+    /// Where a dragged clip would be, before rounding and the left end.
+    pub grabbed: f64,
+    /// Points for a second, and the second at the left.
+    pub zoom: f32,
+    pub scroll: f64,
+    pub fit: bool,
+    place: u64,
+    player: Option<Player>,
+    /// Play as soon as the plugins are ready.
+    waiting: bool,
+    rack: Rack,
+    /// Everything installed, once it is known.
+    plugins: Option<Vec<Found>>,
+    search: String,
+    picking: bool,
+    news: (std::sync::mpsc::Sender<News>, Receiver<News>),
+    loading: usize,
+    exporting: Option<f32>,
+    /// What just happened, and whether it is a problem.
+    message: (String, bool),
+    levels: [(f32, f32); 2],
+    clipped: bool,
+    closing: bool,
+    begun: Instant,
+    gaps: u64,
+}
+
+impl App {
+    pub fn new(options: Options, project: Project, sounds: Sounds) -> Self {
+        let news = channel();
+        let to = news.0.clone();
+        std::thread::spawn(move || to.send(News::Plugins(dawcast_host::list(None))));
+        let file = options.files.iter().find(|f| f.extension().is_some_and(|e| e == "dawcast")).cloned();
+        Self {
+            waiting: options.play.is_some(),
+            options,
+            saved: project.clone(),
+            project,
+            file,
+            sounds,
+            history: History::default(),
+            chosen: None,
+            grabbed: 0.0,
+            zoom: 50.0,
+            scroll: 0.0,
+            fit: true,
+            place: 0,
+            player: None,
+            rack: Rack::new(),
+            plugins: None,
+            search: String::new(),
+            picking: false,
+            news,
+            loading: 0,
+            exporting: None,
+            message: ("Ready".into(), false),
+            levels: Default::default(),
+            clipped: false,
+            closing: false,
+            begun: Instant::now(),
+            gaps: 0,
+        }
+    }
+
+    fn say(&mut self, text: impl Into<String>) {
+        self.message = (text.into(), false);
+    }
+
+    fn complain(&mut self, text: impl Into<String>) {
+        self.message = (text.into(), true);
+    }
+
+    pub fn remember(&mut self) {
+        self.history.remember(self.project.clone());
+    }
+
+    /// To be called after every change, so that it is heard.
+    pub fn changed(&mut self) {
+        if let Some(p) = &self.player {
+            p.change(&self.project);
+        }
+    }
+
+    pub fn playhead(&self) -> u64 {
+        self.player.as_ref().map_or(self.place, Player::position)
+    }
+
+    pub fn seek(&mut self, to: u64, done: bool) {
+        let plays = self.player.is_some();
+        if plays && !done {
+            return;
+        }
+        self.player = None;
+        self.place = to;
+        self.waiting |= plays;
+    }
+
+    pub fn toggle(&mut self) {
+        if self.player.is_some() || self.waiting {
+            self.stop();
+        } else if self.project.length() > 0 {
+            if self.place >= self.project.length() {
+                self.place = 0;
+            }
+            self.waiting = true;
+        }
+    }
+
+    fn stop(&mut self) {
+        self.place = self.playhead();
+        self.gaps += self.player.as_ref().map_or(0, Player::gaps);
+        self.player = None;
+        self.waiting = false;
+    }
+
+    pub fn undo(&mut self) {
+        self.keep_settings();
+        if self.history.undo(&mut self.project) {
+            self.after_history();
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if self.history.redo(&mut self.project) {
+            self.after_history();
+        }
+    }
+
+    fn after_history(&mut self) {
+        // Other plugins or an end elsewhere need a new start.
+        if self.player.is_some() {
+            self.seek(self.playhead(), true);
+        }
+    }
+
+    pub fn split(&mut self) {
+        let at = self.playhead();
+        let inside = |c: &&dawcast_core::Clip| c.start < at && at < c.end();
+        let all = || self.project.tracks.iter().flat_map(|t| &t.clips).filter(inside);
+        let clips: Vec<u64> = match all().find(|c| Some(c.id) == self.chosen) {
+            Some(c) => vec![c.id],
+            None => all().map(|c| c.id).collect(),
+        };
+        if clips.is_empty() {
+            return self.say("Move the playhead into a clip to split it");
+        }
+        self.remember();
+        clips.iter().for_each(|c| { self.project.split(*c, at); });
+        self.changed();
+    }
+
+    pub fn remove(&mut self) {
+        if let Some(c) = self.chosen.take() {
+            self.remember();
+            self.project.remove_clip(c);
+            self.changed();
+        }
+    }
+
+    fn load(&mut self, file: PathBuf) {
+        self.loading += 1;
+        let (to, rate) = (self.news.0.clone(), self.project.rate);
+        std::thread::spawn(move || {
+            let sound = Sound::load(&file, rate);
+            to.send(News::Loaded(file, sound))
+        });
+    }
+
+    fn add_files(&mut self, files: Vec<PathBuf>) {
+        for f in files {
+            if f.extension().is_some_and(|e| e == "dawcast") { self.open(&f) } else { self.load(f) }
+        }
+    }
+
+    fn open(&mut self, file: &Path) {
+        if self.project != self.saved {
+            return self.complain("Save this project first, then open the other one");
+        }
+        match Project::load(file) {
+            Ok(p) => {
+                self.stop();
+                self.rack.clear();
+                (self.history, self.place, self.fit) = (History::default(), 0, true);
+                (self.saved, self.project, self.file) = (p.clone(), p, Some(file.to_owned()));
+                let files: std::collections::HashSet<_> = self.project.tracks.iter().flat_map(|t| &t.clips).map(|c| c.file.clone()).collect();
+                files.into_iter().filter(|f| !self.sounds.contains_key(f)).collect::<Vec<_>>().into_iter().for_each(|f| self.load(f));
+            }
+            Err(e) => self.complain(format!("{e:#}")),
+        }
+    }
+
+    /// The settings the plugins have right now, put into the project.
+    fn keep_settings(&mut self) {
+        for i in &mut self.project.master {
+            if let Some(s) = self.rack.get(&i.id).filter(|r| r.status() == Status::Ready).and_then(|r| r.state().ok()) {
+                i.keep(&s);
+            }
+        }
+    }
+
+    pub fn save(&mut self) {
+        self.keep_settings();
+        let chosen = self.file.clone().or_else(|| rfd::FileDialog::new().add_filter("Mcaster1DAWCast project", &["dawcast"]).set_file_name("Untitled.dawcast").save_file());
+        let Some(file) = chosen else { return };
+        match self.project.save(&file) {
+            Ok(()) => {
+                self.saved = self.project.clone();
+                self.say(format!("Saved {}", file.display()));
+                self.file = Some(file);
+            }
+            Err(e) => self.complain(format!("{e:#}")),
+        }
+    }
+
+    fn export(&mut self, depth: Depth) {
+        self.keep_settings();
+        let name = self.file.as_ref().and_then(|f| f.file_stem()).map_or_else(|| "Mix".into(), |n| n.to_string_lossy().into_owned());
+        let Some(file) = rfd::FileDialog::new().add_filter("WAV", &["wav"]).set_file_name(format!("{name}.wav")).save_file() else { return };
+        if self.sounds.contains_key(&file) {
+            return self.complain("This file is used in the project. Choose another name.");
+        }
+        self.exporting = Some(0.0);
+        let (to, p, sounds) = (self.news.0.clone(), self.project.clone(), self.sounds.clone());
+        std::thread::spawn(move || {
+            let done = export(&p, &sounds, &file, depth, |part| to.send(News::Exporting(part)).is_ok());
+            to.send(News::Exported(file, done))
+        });
+    }
+
+    fn add_plugin(&mut self, f: &Found) {
+        self.remember();
+        self.project.add_plugin(f.format, &f.id, &f.name);
+        self.after_history();
+        self.picking = false;
+    }
+
+    fn update(&mut self, ctx: &egui::Context) {
+        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_owned()).collect());
+        self.add_files(dropped);
+        while let Ok(n) = self.news.1.try_recv() {
+            match n {
+                News::Loaded(file, Ok(s)) => {
+                    self.loading -= 1;
+                    let length = s.frames.len() as u64;
+                    self.sounds.insert(file.clone(), Arc::new(s));
+                    if !self.project.tracks.iter().flat_map(|t| &t.clips).any(|c| c.file == file) {
+                        self.remember();
+                        self.chosen = Some(self.project.add_file(&file, length, 0));
+                        self.fit = true;
+                    }
+                    self.after_history();
+                }
+                News::Loaded(_, Err(e)) => {
+                    self.loading -= 1;
+                    self.complain(format!("{e:#}"));
+                }
+                News::Plugins(all) => self.plugins = Some(all.into_iter().filter(|f| !f.instrument).collect()),
+                News::Exporting(part) => self.exporting = Some(part),
+                News::Exported(file, done) => {
+                    self.exporting = None;
+                    match done {
+                        Ok(()) => self.say(format!("Exported {}", file.display())),
+                        Err(e) => self.complain(format!("The export failed: {e:#}")),
+                    }
+                }
+            }
+        }
+        for i in self.project.master.clone() {
+            if !self.rack.contains_key(&i.id) {
+                match launch(&i, false) {
+                    Ok(r) => { self.rack.insert(i.id, r); }
+                    Err(e) => return self.complain(format!("{e:#}")),
+                }
+            }
+        }
+        let ids: Vec<u64> = self.project.master.iter().map(|i| i.id).collect();
+        if self.player.is_none() {
+            self.rack.retain(|id, _| ids.contains(id));
+        }
+        let state = |id: &u64| self.rack.get(id).map(|r| r.status());
+        if self.waiting && self.loading == 0 && !ids.iter().any(|i| state(i) == Some(Status::Loading)) {
+            self.waiting = false;
+            let rack = self.rack.iter().filter(|(_, r)| r.status() == Status::Ready).map(|(i, r)| (*i, r.clone())).collect();
+            match Player::start(&self.project, self.sounds.clone(), rack, self.place, &OutputSettings::default(), if self.options.play.is_some() { 0.0 } else { 1.0 }) {
+                Ok(p) => (self.player, self.clipped) = (Some(p), false),
+                Err(e) => self.complain(format!("It can't play: {e:#}")),
+            }
+        }
+        if let Some(p) = &self.player {
+            self.levels = p.levels();
+            self.clipped |= self.levels.iter().any(|l| l.1 > 1.0);
+            let (problem, dead, ended) = (p.problem(), p.dead(), p.position() >= self.project.length());
+            if let Some(t) = problem {
+                self.complain(t);
+            }
+            if dead {
+                self.stop();
+                self.complain("The sound output doesn't answer");
+            } else if ended {
+                self.stop();
+                self.place = 0;
+            }
+            ctx.request_repaint();
+        } else {
+            self.levels.iter_mut().for_each(|l| *l = (l.0 * 0.8, l.1 * 0.8));
+            ctx.request_repaint_after(Duration::from_millis(if self.waiting || self.loading > 0 || self.levels[0].0 > 0.001 { 30 } else { 250 }));
+        }
+        self.scripted(ctx);
+    }
+
+    /// Runs for tests: play, take a picture, report, quit.
+    fn scripted(&mut self, ctx: &egui::Context) {
+        if let Some(seconds) = self.options.play && self.begun.elapsed().as_secs_f32() < 60.0 {
+            let played = self.playhead() as f32 / self.project.rate as f32;
+            if played < seconds && (self.player.is_some() || self.waiting) {
+                return;
+            }
+        } else if self.options.shot.is_none() || self.begun.elapsed() < Duration::from_secs(3) {
+            return;
+        }
+        if self.closing {
+            return;
+        }
+        self.closing = true;
+        let gaps = self.gaps + self.player.as_ref().map_or(0, Player::gaps);
+        println!("at {:.2} s, missing frames {gaps}, levels {:?}, {}", self.playhead() as f64 / f64::from(self.project.rate), self.levels, self.message.0);
+        let Some(file) = self.options.shot.clone() else { return ctx.send_viewport_cmd(egui::ViewportCommand::Close) };
+        let (c, once) = (ctx.clone(), Mutex::new(()));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |p: Arc<egui::ColorImage>| {
+            let _once = once.lock();
+            let [w, h] = p.resolution();
+            let bytes: Vec<u8> = p.pixels().iter().flat_map(|p| p.to_array()).collect();
+            if let Err(e) = image::save_buffer(&file, &bytes, w as u32, h as u32, image::ExtendedColorType::Rgba8) {
+                eprintln!("{e}");
+            }
+            c.send_viewport_cmd(egui::ViewportCommand::Close);
+        })));
+        ctx.request_repaint();
+    }
+
+    fn top(&mut self, ui: &mut Ui) {
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            if controls::button(ui, Kind::Start, 46.0, brand::BLUE, false, "Go to start", "Go to the start (Home)").clicked() {
+                self.seek(0, true);
+            }
+            let plays = self.player.is_some() || self.waiting;
+            if controls::button(ui, Kind::Play, 60.0, brand::GREEN, plays, "Play", "Play or stop (Space)").clicked() {
+                self.toggle();
+            }
+            if controls::button(ui, Kind::Stop, 46.0, brand::GOLD, false, "Stop", "Stop here").clicked() {
+                self.stop();
+            }
+            ui.add_space(6.0);
+            let t = self.playhead() as f64 / f64::from(self.project.rate);
+            let text = format!("{:02}:{:02}:{:06.3}", t as u64 / 3600, t as u64 / 60 % 60, t % 60.0);
+            ui.label(RichText::new(text).monospace().size(25.0).color(brand::GOLD)).on_hover_text("Where the playhead is: hours, minutes, seconds");
+            ui.add_space(6.0);
+            self.meters(ui);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let gold = egui::Button::new(brand::heading("Export", 14.0).color(brand::NAVY)).fill(brand::GOLD).min_size(vec2(74.0, 32.0));
+                ui.add_enabled_ui(self.exporting.is_none() && self.project.length() > 0, |ui| {
+                    egui::containers::menu::MenuButton::from_button(gold).ui(ui, |ui| {
+                        for (name, depth) in [("WAV, 16 bit", Depth::Int16), ("WAV, 24 bit", Depth::Int24), ("WAV, 32 bit float", Depth::Float32)] {
+                            if ui.button(name).clicked() {
+                                self.export(depth);
+                            }
+                        }
+                    }).0.on_hover_text("Save the finished mix, with all plugins, as a file");
+                });
+                let button = |ui: &mut Ui, text: &str, on: bool, tip: &str| {
+                    ui.add_enabled(on, egui::Button::new(text).min_size(vec2(0.0, 32.0))).on_hover_text(tip).clicked()
+                };
+                let (undo, redo) = self.history.can();
+                if button(ui, "Redo", redo, "Do it again (Shift+Cmd+Z)") { self.redo() }
+                if button(ui, "Undo", undo, "Take the last change back (Cmd+Z)") { self.undo() }
+                if button(ui, "Split", self.project.length() > 0, "Cut the clip at the playhead (S)") { self.split() }
+                if button(ui, "Save", true, "Save the project (Cmd+S)") { self.save() }
+                if button(ui, "Open", true, "Open a project") && let Some(f) = rfd::FileDialog::new().add_filter("Mcaster1DAWCast project", &["dawcast"]).pick_file() {
+                    self.open(&f);
+                }
+                if button(ui, "Add files", true, "Put sound files on new tracks") && let Some(f) = rfd::FileDialog::new().add_filter("Sound", &FILES).pick_files() {
+                    self.add_files(f);
+                }
+            });
+        });
+    }
+
+    fn meters(&self, ui: &mut Ui) {
+        let (rect, r) = ui.allocate_exact_size(vec2(120.0, 34.0), egui::Sense::hover());
+        // From -48 dB to +3.
+        let place = |level: f32| ((20.0 * level.max(1e-5).log10() + 48.0) / 51.0).clamp(0.0, 1.0);
+        for (i, (level, peak)) in self.levels.iter().enumerate() {
+            let row = egui::Rect::from_min_size(rect.min + vec2(0.0, i as f32 * 18.0), vec2(rect.width(), 14.0));
+            ui.painter().rect_filled(row, 3.0, Color32::from_rgb(0x06, 0x12, 0x24));
+            let parts = 30;
+            for n in 0..parts {
+                let at = n as f32 / parts as f32;
+                let color = if at > place(1.0) - 0.01 { brand::RED } else if at > place(0.5) { brand::GOLD } else { brand::GREEN };
+                let on = at < place(*level) || (place(*peak) - at).abs() < 0.5 / parts as f32 && *peak > 0.005;
+                let x = row.left() + 2.0 + at * (row.width() - 4.0);
+                let bar = egui::Rect::from_min_size(egui::pos2(x, row.top() + 2.5), vec2(2.8, 9.0));
+                ui.painter().rect_filled(bar, 1.0, if on { color } else { color.gamma_multiply(0.18) });
+            }
+        }
+        r.on_hover_text("Level of the left and right side");
+        if self.clipped {
+            ui.label(brand::heading("CLIP", 12.0).color(brand::GOLD)).on_hover_text("It was too loud and is distorted. Turn the master down, then play again.");
+        }
+    }
+
+    fn master(&mut self, ui: &mut Ui) {
+        ui.label(brand::heading("Master", 18.0));
+        ui.horizontal(|ui| {
+            let before = self.project.clone();
+            let shown = format!("{:+.1} dB", self.project.master_gain);
+            let t = controls::knob(ui, &mut self.project.master_gain, -60.0..=12.0, 0.0, 84.0, brand::GOLD, "Master volume", &shown);
+            if t.begins { self.history.remember(before) }
+            if t.changed { self.changed() }
+            ui.vertical(|ui| {
+                ui.add_space(20.0);
+                ui.label(RichText::new(shown).monospace().size(18.0));
+                ui.label(RichText::new("After the plugins").color(brand::MUTED));
+            });
+        });
+        ui.separator();
+        ui.label(brand::heading("Mastering plugins", 14.0));
+        let (mut remove, mut bypass) = (None, None);
+        for i in &self.project.master {
+            let status = self.rack.get(&i.id).map_or(Status::Loading, |r| r.status());
+            egui::Frame::new().fill(brand::WHITE).stroke(egui::Stroke::new(1.0, brand::BORDER)).corner_radius(8.0).inner_margin(10.0).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(egui::Label::new(brand::heading(&i.name, 13.5)).truncate());
+                let (text, color) = match &status {
+                    Status::Loading => ("Loading".into(), brand::MUTED),
+                    Status::Failed(e) => (format!("Failed: {e}"), brand::RED),
+                    Status::Ready if i.bypass => ("Bypassed".into(), brand::MUTED),
+                    Status::Ready => ("On".into(), brand::CORP_BLUE),
+                };
+                ui.colored_label(color, text);
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(status == Status::Ready, egui::Button::new("Open")).on_hover_text("Open the plugin's own window").clicked() && let Some(r) = self.rack.get(&i.id) {
+                        r.show();
+                    }
+                    if ui.button(if i.bypass { "Turn on" } else { "Bypass" }).on_hover_text("Hear the sound with or without this plugin").clicked() { bypass = Some(i.id) }
+                    if ui.button("Remove").on_hover_text("Take this plugin away").clicked() { remove = Some(i.id) }
+                });
+            });
+        }
+        if remove.or(bypass).is_some() {
+            self.keep_settings();
+            self.remember();
+            self.project.master.retain(|i| Some(i.id) != remove);
+            self.project.master.iter_mut().filter(|i| Some(i.id) == bypass).for_each(|i| i.bypass = !i.bypass);
+            self.after_history();
+        }
+        let Some(all) = self.plugins.clone() else {
+            ui.horizontal(|ui| { ui.spinner(); ui.label("Looking for plugins"); });
+            return;
+        };
+        let there = |id: &str| self.project.master.iter().any(|i| i.plugin == id);
+        if let Some(f) = all.iter().find(|f| f.id == LANDR && !there(LANDR)) {
+            let b = egui::Button::new(brand::heading("Add LANDR Mastering Pro", 13.5).color(brand::WHITE)).fill(brand::CORP_BLUE);
+            if ui.add_sized([ui.available_width(), 34.0], b).on_hover_text("Put LANDR on the master, then play the loudest part of the song").clicked() {
+                self.add_plugin(f);
+            }
+        }
+        let text = format!("Add a plugin ({} installed)", all.len());
+        if ui.add_sized([ui.available_width(), 30.0], egui::Button::new(text)).on_hover_text("Choose from all Audio Units and VST3 effects on this computer").clicked() {
+            self.picking = !self.picking;
+        }
+        if self.picking {
+            let r = ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search by name or maker").desired_width(f32::INFINITY));
+            brand::name(ui, &r, "Search plugins");
+            let q = self.search.to_lowercase();
+            let fits: Vec<&Found> = all.iter().filter(|f| format!("{} {}", f.name, f.maker).to_lowercase().contains(&q)).collect();
+            let mut add = None;
+            egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, 22.0, fits.len(), |ui, seen| {
+                for f in &fits[seen] {
+                    let kind = if f.format == Format::Au { "AU" } else { "VST3" };
+                    let text = format!("{}  {kind}", f.name);
+                    if ui.add_sized([ui.available_width(), 22.0], egui::Button::new(text).truncate()).on_hover_text(format!("{} by {}, {kind}", f.name, f.maker)).clicked() {
+                        add = Some((*f).clone());
+                    }
+                }
+            });
+            if let Some(f) = add { self.add_plugin(&f) }
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.update(&ctx);
+        timeline::keys(self, &ctx);
+        let frame = |fill, x, y| egui::Frame::new().fill(fill).inner_margin(egui::Margin::symmetric(x, y));
+        Panel::top("transport").exact_size(76.0).frame(frame(brand::NAVY, 14, 6)).show(ui, |ui| self.top(ui));
+        Panel::bottom("status").exact_size(28.0).frame(frame(brand::ACCENT_BG, 12, 4)).show(ui, |ui| {
+            ui.horizontal_centered(|ui| {
+                if let Some(part) = self.exporting {
+                    ui.add(egui::ProgressBar::new(part).desired_width(220.0).text("Exporting"));
+                } else if self.loading > 0 {
+                    ui.spinner();
+                    ui.label("Reading files");
+                } else {
+                    ui.colored_label(if self.message.1 { brand::RED } else { brand::TEXT }, &self.message.0);
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(format!("{} Hz   {}", self.project.rate, env!("CARGO_PKG_VERSION")));
+                });
+            });
+        });
+        Panel::right("master").exact_size(272.0).frame(frame(brand::LIGHT, 14, 12)).show(ui, |ui| self.master(ui));
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(brand::WHITE)).show(ui, |ui| timeline::show(self, ui));
+    }
+}

@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Track headers, ruler, clips and waveforms.
+
+use dawcast_engine::PEAK;
+use eframe::egui::{self, Align2, FontId, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+
+use crate::app::App;
+use crate::{brand, controls};
+
+const HEADER: f32 = 232.0;
+const RULER: f32 = 28.0;
+const TRACK: f32 = 92.0;
+/// Room before time zero, for the playhead's handle.
+const BEFORE: f32 = 10.0;
+
+/// A distance between marks of the ruler that leaves room for their times.
+fn step(second: f32) -> f64 {
+    [0.01, 0.05, 0.1, 0.5, 1.0, 5.0, 10.0, 30.0, 60.0, 300.0, 600.0].into_iter().find(|s| *s as f32 * second >= 76.0).unwrap_or(1800.0)
+}
+
+fn time(s: f64, step: f64) -> String {
+    let minutes = (s / 60.0).floor();
+    let rest = s - minutes * 60.0;
+    if step < 1.0 { format!("{minutes:.0}:{rest:05.2}") } else { format!("{minutes:.0}:{rest:02.0}") }
+}
+
+pub fn show(app: &mut App, ui: &mut Ui) {
+    let area = ui.available_rect_before_wrap();
+    let rate = app.project.rate as f32;
+    let lanes = Rect::from_min_max(area.min + vec2(HEADER, 0.0), area.max);
+    if app.fit {
+        app.fit = false;
+        app.scroll = 0.0;
+        app.zoom = (lanes.width() - BEFORE - 24.0) / (app.project.length().max(app.project.rate as u64 * 10) as f32 / rate);
+    }
+    let pointer = ui.input(|i| i.pointer.hover_pos()).filter(|p| lanes.contains(*p));
+    if let Some(p) = pointer {
+        let (zoom, scroll) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta()));
+        // The time below the pointer stays there.
+        let at = app.scroll + f64::from((p.x - lanes.left() - BEFORE) / app.zoom);
+        app.zoom = (app.zoom * zoom).clamp(0.5, rate * 4.0);
+        app.scroll = at - f64::from((p.x + scroll.x - lanes.left() - BEFORE) / app.zoom);
+    }
+    app.scroll = app.scroll.max(0.0);
+    let (zoom, scroll) = (app.zoom, app.scroll);
+    let left = lanes.left() + BEFORE;
+    let x = |frame: u64| left + ((frame as f64 / f64::from(rate) - scroll) * f64::from(zoom)) as f32;
+    let frame = |x: f32| ((scroll + f64::from((x - left) / zoom)).max(0.0) * f64::from(rate)).round() as u64;
+
+    let ruler = Rect::from_min_size(lanes.min, vec2(lanes.width(), RULER));
+    ui.painter().rect_filled(Rect::from_min_max(area.min, pos2(area.right(), ruler.bottom())), 0.0, brand::NAVY);
+    let r = ui.interact(ruler, ui.scope_id().with("ruler"), Sense::click_and_drag()).on_hover_text("Click or drag to move the playhead");
+    if let Some(p) = r.interact_pointer_pos().filter(|_| r.clicked() || r.drag_stopped() || r.dragged()) {
+        app.seek(frame(p.x), !r.dragged() || r.drag_stopped());
+    }
+    let marks = ui.painter().with_clip_rect(lanes);
+    let step = step(zoom);
+    let mut n = (scroll / step).floor();
+    while ((n * step - scroll) * f64::from(zoom)) < f64::from(lanes.width()) {
+        let at = left + ((n * step - scroll) * f64::from(zoom)) as f32;
+        marks.text(pos2(at + 9.0, ruler.center().y), Align2::LEFT_CENTER, time(n * step, step), FontId::monospace(11.5), brand::ON_NAVY);
+        marks.vline(at, ruler.y_range(), Stroke::new(1.0, brand::CORP_BLUE));
+        marks.vline(at, ruler.bottom()..=area.bottom(), Stroke::new(1.0, brand::ACCENT_BG));
+        n += 1.0;
+    }
+
+    let body = Rect::from_min_max(pos2(area.left(), ruler.bottom()), area.max);
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(body));
+    egui::ScrollArea::vertical().auto_shrink(false).show(&mut ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for i in 0..app.project.tracks.len() {
+            let (row, _) = ui.allocate_exact_size(vec2(body.width(), TRACK), Sense::hover());
+            header(app, ui, i, Rect::from_min_size(row.min, vec2(HEADER, TRACK)));
+            let lane = Rect::from_min_max(row.min + vec2(HEADER, 0.0), row.max);
+            let painter = ui.painter().with_clip_rect(lane.intersect(ui.clip_rect()));
+            ui.painter().hline(row.x_range(), row.bottom(), Stroke::new(1.0, brand::BORDER));
+            let heard = app.project.heard(&app.project.tracks[i]);
+            for c in app.project.tracks[i].clips.clone() {
+                let rect = Rect::from_min_max(pos2(x(c.start), lane.top() + 5.0), pos2(x(c.end()), lane.bottom() - 5.0));
+                let seen = rect.intersect(lane);
+                if !seen.is_positive() {
+                    continue;
+                }
+                let chosen = app.chosen == Some(c.id);
+                let r = ui.interact(seen, ui.scope_id().with(c.id), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::Grab);
+                let name = c.file.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                brand::name(ui, &r, &format!("Clip {name}"));
+                if r.clicked() || r.drag_started() {
+                    app.chosen = Some(c.id);
+                }
+                if r.clicked() && let Some(p) = r.interact_pointer_pos() {
+                    app.seek(frame(p.x), true);
+                }
+                if r.drag_started() {
+                    app.remember();
+                    app.grabbed = c.start as f64;
+                }
+                if r.dragged() {
+                    app.grabbed += f64::from(r.drag_delta().x / zoom * rate);
+                    if let Some(c) = app.project.clip_mut(c.id) {
+                        c.start = app.grabbed.max(0.0).round() as u64;
+                    }
+                    app.changed();
+                }
+                painter.rect_filled(rect, 6.0, if chosen { brand::WHITE } else { brand::ACCENT_BG });
+                wave(app, &painter, &c, rect, seen, heard);
+                let line = if chosen { Stroke::new(2.0, brand::CORP_BLUE) } else { Stroke::new(1.0, brand::BORDER) };
+                painter.rect_stroke(rect, 6.0, line, StrokeKind::Inside);
+                painter.with_clip_rect(seen.shrink(4.0).intersect(painter.clip_rect())).text(seen.min + vec2(8.0, 4.0), Align2::LEFT_TOP, &name, FontId::proportional(11.5), brand::TEXT);
+            }
+        }
+        if app.project.tracks.is_empty() {
+            ui.add_space(80.0);
+            ui.vertical_centered(|ui| {
+                ui.label(brand::heading("Drop sound files here", 22.0));
+                ui.label("WAV, AIFF, FLAC, MP3, M4A or Ogg. Or use Add files at the top.");
+            });
+        }
+    });
+    let head = x(app.playhead());
+    if lanes.x_range().contains(head) {
+        let p = ui.ctx().layer_painter(ui.layer_id()).with_clip_rect(lanes);
+        // Navy around gold, so it can be seen on white as well.
+        p.vline(head, area.y_range(), Stroke::new(4.0, brand::NAVY));
+        p.vline(head, area.y_range(), Stroke::new(2.0, brand::GOLD));
+        let top = ruler.bottom();
+        p.add(egui::Shape::convex_polygon(vec![pos2(head - 7.0, top - 12.0), pos2(head + 7.0, top - 12.0), pos2(head, top)], brand::GOLD, Stroke::NONE));
+    }
+}
+
+fn wave(app: &App, painter: &egui::Painter, c: &dawcast_core::Clip, rect: Rect, seen: Rect, heard: bool) {
+    let Some(sound) = app.sounds.get(&c.file) else {
+        painter.text(seen.center(), Align2::CENTER_CENTER, "The file is missing", FontId::proportional(12.0), brand::RED);
+        return;
+    };
+    let color = if heard { brand::BLUE } else { brand::BORDER };
+    let (middle, height) = (rect.center().y + 7.0, rect.height() * 0.5 - 10.0);
+    let per_point = f64::from(app.project.rate) / f64::from(app.zoom);
+    let pixel = 1.0 / painter.ctx().pixels_per_point();
+    let at = |x: f32| c.offset as f64 + f64::from(x - rect.left()) * per_point;
+    if per_point * f64::from(pixel) < 2.0 {
+        // Close enough to see single samples.
+        let (from, to) = (at(seen.left()).max(0.0) as usize, (at(seen.right()).ceil() as usize + 1).min((c.offset + c.length) as usize));
+        let points: Vec<Pos2> = sound.frames.get(from..to.min(sound.frames.len())).unwrap_or_default().iter().enumerate().map(|(i, f)| {
+            let x = rect.left() + (((from + i) as f64 - c.offset as f64) / per_point) as f32;
+            pos2(x, middle - (f[0] + f[1]) * 0.5 * height)
+        }).collect();
+        if per_point < 0.2 {
+            points.iter().for_each(|p| { painter.circle_filled(*p, 2.5, brand::CORP_BLUE); });
+        }
+        painter.add(egui::Shape::line(points, Stroke::new(1.5, color)));
+        return;
+    }
+    let mut x = seen.left();
+    while x < seen.right() {
+        let (a, b) = (at(x).max(0.0) as usize, at(x + pixel).max(0.0) as usize);
+        let span = |all: [f32; 2], s: &[f32; 2]| [all[0].min(s[0]), all[1].max(s[1])];
+        let [low, high] = if b - a > PEAK {
+            sound.peaks.get(a / PEAK..(b / PEAK + 1).min(sound.peaks.len())).unwrap_or_default().iter().fold([0.0; 2], span)
+        } else {
+            sound.frames.get(a..(b + 1).min(sound.frames.len())).unwrap_or_default().iter().fold([0.0; 2], |all, f| span(all, &[f[0].min(f[1]), f[0].max(f[1])]))
+        };
+        painter.vline(x, middle - high.min(1.0) * height..=middle - low.max(-1.0) * height + pixel, Stroke::new(pixel, color));
+        x += pixel;
+    }
+}
+
+fn header(app: &mut App, ui: &mut Ui, i: usize, rect: Rect) {
+    ui.painter().rect_filled(rect, 0.0, brand::WHITE);
+    ui.painter().vline(rect.left() + 2.0, rect.y_range(), Stroke::new(4.0, brand::CORP_BLUE));
+    let mut ui = ui.new_child(egui::UiBuilder::new().id_salt(app.project.tracks[i].id).max_rect(rect.shrink2(vec2(12.0, 8.0))));
+    let before = app.project.clone();
+    let (mut changed, mut begins) = (false, false);
+    let t = &mut app.project.tracks[i];
+    ui.add(egui::Label::new(brand::heading(&t.name, 13.5)).truncate());
+    ui.add_space(3.0);
+    ui.horizontal(|ui| {
+        for (on, letter, color, name, tip) in [
+            (&mut t.mute, "M", brand::CORP_BLUE, "Mute", "Mute: silence this track"),
+            (&mut t.solo, "S", brand::GOLD, "Solo", "Solo: hear only the tracks with this on"),
+        ] {
+            let text = brand::heading(letter, 13.0).color(match (*on, letter) { (true, "M") => brand::WHITE, _ => brand::TEXT });
+            let fill = if *on { color } else { brand::ACCENT_BG };
+            let r = ui.add_sized([30.0, 30.0], egui::Button::new(text).fill(fill)).on_hover_text(tip);
+            brand::name(ui, &r, &format!("{name} {}", t.name));
+            if r.clicked() {
+                *on = !*on;
+                (changed, begins) = (true, true);
+            }
+        }
+        ui.add_space(6.0);
+        let shown = format!("{:+.1} dB", t.gain);
+        let v = controls::knob(ui, &mut t.gain, -60.0..=12.0, 0.0, 46.0, brand::BLUE, "Volume", &shown);
+        ui.label(egui::RichText::new(if t.gain <= -60.0 { "off".into() } else { format!("{:+.1}", t.gain) }).monospace().size(11.0));
+        let side = match t.pan { p if p.abs() < 0.01 => "center".into(), p if p < 0.0 => format!("{:.0}% left", -p * 100.0), p => format!("{:.0}% right", p * 100.0) };
+        let p = controls::knob(ui, &mut t.pan, -1.0..=1.0, 0.0, 46.0, brand::CYAN, "Pan", &side);
+        changed |= v.changed || p.changed;
+        begins |= v.begins || p.begins;
+    });
+    if begins {
+        app.history.remember(before);
+    }
+    if changed {
+        app.changed();
+    }
+}
+
+/// Keys that work wherever nothing is being typed.
+pub fn keys(app: &mut App, ctx: &egui::Context) {
+    use egui::Modifiers as M;
+    if ctx.egui_wants_keyboard_input() {
+        return;
+    }
+    let pressed = |m: M, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
+    if pressed(M::COMMAND | M::SHIFT, Key::Z) { app.redo() }
+    if pressed(M::COMMAND, Key::Z) { app.undo() }
+    if pressed(M::COMMAND, Key::S) { app.save() }
+    if pressed(M::NONE, Key::Space) { app.toggle() }
+    if pressed(M::NONE, Key::Home) { app.seek(0, true) }
+    if pressed(M::NONE, Key::S) { app.split() }
+    if pressed(M::NONE, Key::F) { app.fit = true }
+    if pressed(M::NONE, Key::Delete) || pressed(M::NONE, Key::Backspace) { app.remove() }
+}

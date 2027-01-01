@@ -1,6 +1,6 @@
 # Mcaster1DAWCast rewrite: what we learned, and the plan
 
-**Status:** approved by Dave on 2027-01-01. Phase 0 is next.
+**Status:** approved by Dave on 2027-01-01. Phase 0 is being built; `CLAUDE.md` says where it stands.
 **Old app, read-only reference:** `../Mcaster1DAWCast_OLD/` (C++17, Qt 6, 1.0.8-alpha)
 
 ## 1. What the old app is
