@@ -62,7 +62,7 @@ pub struct App {
     /// What just happened, and whether it is a problem.
     message: (String, bool),
     levels: [(f32, f32); 2],
-    clipped: bool,
+    pub clipped: bool,
     closing: bool,
     begun: Instant,
     gaps: u64,
@@ -729,9 +729,8 @@ impl App {
             }
         }
         r.on_hover_text("Level of the left and right side");
-        if self.clipped {
-            ui.label(brand::heading("CLIP", 12.0).color(brand::GOLD)).on_hover_text("It was too loud and is distorted. Turn the master down, then play again.");
-        }
+        // Always has its place, so that nothing moves when it appears.
+        ui.add_visible(self.clipped, egui::Label::new(brand::heading("CLIP", 12.0).color(brand::GOLD))).on_hover_text("It was too loud and is distorted. Turn the master down, then play again.");
     }
 
     fn master(&mut self, ui: &mut Ui) {

@@ -161,6 +161,16 @@ fn knobs_and_buttons() {
 }
 
 #[test]
+fn a_warning_moves_nothing() {
+    let mut h = window();
+    let before = place(&h, "Input");
+    h.state_mut().clipped = true;
+    h.run_steps(2);
+    assert!(h.query_by_label("CLIP").is_some());
+    assert_eq!(place(&h, "Input"), before);
+}
+
+#[test]
 fn export_window_takes_tags() {
     let mut h = window();
     click_on(&mut h, "Export");
