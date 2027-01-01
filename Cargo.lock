@@ -3,6 +3,14 @@
 version = 4
 
 [[package]]
+name = "aac"
+version = "2.0.2-alpha"
+dependencies = [
+ "codec",
+ "libloading",
+]
+
+[[package]]
 name = "accesskit"
 version = "0.25.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -257,6 +265,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
+name = "codec"
+version = "2.0.2-alpha"
+
+[[package]]
 name = "codespan-reporting"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -441,7 +453,7 @@ checksum = "0c87e182de0887fd5361989c677c4e8f5000cd9491d6d563161a8f3a5519fc7f"
 
 [[package]]
 name = "dawcast-audio"
-version = "2.0.1-alpha"
+version = "2.0.2-alpha"
 dependencies = [
  "anyhow",
  "cpal",
@@ -453,7 +465,7 @@ dependencies = [
 
 [[package]]
 name = "dawcast-core"
-version = "2.0.1-alpha"
+version = "2.0.2-alpha"
 dependencies = [
  "anyhow",
  "base64",
@@ -463,19 +475,28 @@ dependencies = [
 
 [[package]]
 name = "dawcast-engine"
-version = "2.0.1-alpha"
+version = "2.0.2-alpha"
 dependencies = [
+ "aac",
  "anyhow",
+ "base64",
+ "codec",
  "dawcast-audio",
  "dawcast-core",
  "dawcast-host",
+ "flac",
+ "md5",
+ "mp3",
+ "ogg",
+ "opus",
  "serde",
  "symphonia",
+ "vorbis",
 ]
 
 [[package]]
 name = "dawcast-host"
-version = "2.0.1-alpha"
+version = "2.0.2-alpha"
 dependencies = [
  "anyhow",
  "dawcast-core",
@@ -776,6 +797,13 @@ name = "find-msvc-tools"
 version = "0.1.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
+
+[[package]]
+name = "flac"
+version = "2.0.2-alpha"
+dependencies = [
+ "codec",
+]
 
 [[package]]
 name = "flate2"
@@ -1384,7 +1412,7 @@ checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
 
 [[package]]
 name = "mcaster1dawcast"
-version = "2.0.1-alpha"
+version = "2.0.2-alpha"
 dependencies = [
  "anyhow",
  "dawcast-core",
@@ -1395,6 +1423,12 @@ dependencies = [
  "rfd",
  "serde",
 ]
+
+[[package]]
+name = "md5"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7ebb8d8732c6a6df3d8f032a82911cfc747e00efb95cc46e8d0acd5b5b88570c"
 
 [[package]]
 name = "memchr"
@@ -1451,6 +1485,13 @@ checksum = "c43bc72de2af4ccf9054523f29f90a5d5358c7fa55b10cbed92de2208ba71191"
 dependencies = [
  "num-traits",
  "pxfm",
+]
+
+[[package]]
+name = "mp3"
+version = "2.0.2-alpha"
+dependencies = [
+ "codec",
 ]
 
 [[package]]
@@ -2022,10 +2063,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ogg"
+version = "2.0.2-alpha"
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+
+[[package]]
+name = "opus"
+version = "2.0.2-alpha"
+dependencies = [
+ "codec",
+]
 
 [[package]]
 name = "orbclient"
@@ -3016,6 +3068,13 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "vorbis"
+version = "2.0.2-alpha"
+dependencies = [
+ "codec",
+]
 
 [[package]]
 name = "vst3"

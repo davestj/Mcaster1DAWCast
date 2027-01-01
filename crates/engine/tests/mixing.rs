@@ -5,10 +5,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use dawcast_core::Project;
-use dawcast_engine::{Depth, Sound, Sounds, export, mix};
+use dawcast_engine::{Depth, Format, Sound, Sounds, Target, export, mix};
 
 fn scratch(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!("dawcast-mix-{}-{name}", std::process::id()))
+}
+
+fn wav(depth: Depth) -> Target {
+    Target { depth, ..Target::new(Format::Wav) }
 }
 
 fn noise(frames: usize) -> Vec<[f32; 2]> {
@@ -33,7 +37,7 @@ fn a_float_export_is_the_original_even_when_cut() {
     let (mut p, sounds, clip) = one(&sound);
     assert!(p.split(clip, 4_321));
     let file = scratch("float.wav");
-    export(&p, &sounds, &file, Depth::Float32, |_| true).unwrap();
+    export(&p, &sounds, &file, &wav(Depth::Float32), |_| true).unwrap();
     let back = Sound::load(&file, 48_000).unwrap();
     std::fs::remove_file(&file).unwrap();
     assert!(back.frames == sound, "every sample is the same");
@@ -45,7 +49,7 @@ fn whole_numbers_are_within_two_steps() {
     let (p, sounds, _) = one(&sound);
     for (depth, step) in [(Depth::Int16, 1.0 / 32_768.0), (Depth::Int24, 1.0 / 8_388_608.0)] {
         let file = scratch(&format!("{depth:?}.wav"));
-        export(&p, &sounds, &file, depth, |_| true).unwrap();
+        export(&p, &sounds, &file, &wav(depth), |_| true).unwrap();
         let back = Sound::load(&file, 48_000).unwrap();
         std::fs::remove_file(&file).unwrap();
         assert_eq!(back.frames.len(), sound.len());
@@ -71,6 +75,6 @@ fn a_moved_clip_starts_exactly_there_and_faders_count() {
 fn a_stopped_export_leaves_nothing() {
     let (p, sounds, _) = one(&noise(5_000));
     let file = scratch("stopped.wav");
-    assert!(export(&p, &sounds, &file, Depth::Int16, |_| false).is_err());
+    assert!(export(&p, &sounds, &file, &wav(Depth::Int16), |_| false).is_err());
     assert!(!file.exists() && !file.with_extension("wav-part").exists());
 }

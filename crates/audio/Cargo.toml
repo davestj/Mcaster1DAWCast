@@ -16,3 +16,5 @@ midir = "0.11.2"
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-core-audio = "0.3.2"
 objc2-core-foundation = "0.3.2"
+
+[lints]

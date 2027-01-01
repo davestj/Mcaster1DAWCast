@@ -44,6 +44,20 @@ pub struct Track {
     pub clips: Vec<Clip>,
 }
 
+/// What players show. Goes into every exported file that has a place for it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tags {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub year: String,
+    pub genre: String,
+    pub comment: String,
+    /// A JPEG or PNG file.
+    pub cover: Option<PathBuf>,
+}
+
 /// A plugin the sound passes through.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Insert {
@@ -76,11 +90,13 @@ pub struct Project {
     /// In decibels.
     pub master_gain: f32,
     pub master: Vec<Insert>,
+    #[serde(default)]
+    pub tags: Tags,
 }
 
 impl Default for Project {
     fn default() -> Self {
-        Self { version: 1, rate: RATE, next: 1, tracks: Vec::new(), master_gain: 0.0, master: Vec::new() }
+        Self { version: 1, rate: RATE, next: 1, tracks: Vec::new(), master_gain: 0.0, master: Vec::new(), tags: Tags::default() }
     }
 }
 

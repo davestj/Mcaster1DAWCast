@@ -16,3 +16,5 @@ dawcast-host.workspace = true
 eframe.workspace = true
 image.workspace = true
 rfd.workspace = true
+
+[lints]

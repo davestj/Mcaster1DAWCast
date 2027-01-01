@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dawcast_core::{History, Project};
-use dawcast_engine::{Depth, OutputSettings, Player, Rack, Sound, Sounds, export, launch};
+use dawcast_engine::{Format as FileFormat, OutputSettings, Player, Rack, Sound, Sounds, Target, export, launch};
 use dawcast_host::{Format, Found, Status};
 use eframe::egui::{self, Align, Color32, Layout, Panel, RichText, Ui, vec2};
 
@@ -14,7 +15,7 @@ use crate::controls::{self, Kind};
 use crate::{Options, brand, timeline};
 
 const LANDR: &str = "aufx:Mstr:LNDR";
-const FILES: [&str; 10] = ["wav", "aif", "aiff", "flac", "mp3", "m4a", "aac", "ogg", "oga", "mp4"];
+const FILES: [&str; 11] = ["wav", "aif", "aiff", "flac", "mp3", "m4a", "aac", "ogg", "oga", "opus", "mp4"];
 
 enum News {
     Loaded(PathBuf, anyhow::Result<Sound>),
@@ -50,6 +51,12 @@ pub struct App {
     news: (std::sync::mpsc::Sender<News>, Receiver<News>),
     loading: usize,
     exporting: Option<f32>,
+    /// What the next export makes, and whether its window is open.
+    target: Target,
+    asking: bool,
+    /// The project before the tags were typed.
+    untagged: Option<Project>,
+    stop: Arc<AtomicBool>,
     /// What just happened, and whether it is a problem.
     message: (String, bool),
     levels: [(f32, f32); 2],
@@ -67,6 +74,7 @@ impl App {
         let file = options.files.iter().find(|f| f.extension().is_some_and(|e| e == "dawcast")).cloned();
         Self {
             waiting: options.play.is_some(),
+            asking: options.ask,
             options,
             saved: project.clone(),
             project,
@@ -87,6 +95,9 @@ impl App {
             news,
             loading: 0,
             exporting: None,
+            target: Target::new(FileFormat::Wav),
+            untagged: None,
+            stop: Arc::default(),
             message: ("Ready".into(), false),
             levels: Default::default(),
             clipped: false,
@@ -246,19 +257,116 @@ impl App {
         }
     }
 
-    fn export(&mut self, depth: Depth) {
+    fn export(&mut self) {
         self.keep_settings();
-        let name = self.file.as_ref().and_then(|f| f.file_stem()).map_or_else(|| "Mix".into(), |n| n.to_string_lossy().into_owned());
-        let Some(file) = rfd::FileDialog::new().add_filter("WAV", &["wav"]).set_file_name(format!("{name}.wav")).save_file() else { return };
+        let f = self.target.format;
+        let title = Some(self.project.tags.title.replace(['/', ':'], "-")).filter(|t| !t.trim().is_empty());
+        let name = title.or_else(|| Some(self.file.as_ref()?.file_stem()?.to_string_lossy().into_owned())).unwrap_or_else(|| "Mix".into());
+        let Some(file) = rfd::FileDialog::new().add_filter(f.name(), &[f.ending()]).set_file_name(format!("{name}.{}", f.ending())).save_file() else { return };
         if self.sounds.contains_key(&file) {
             return self.complain("This file is used in the project. Choose another name.");
         }
+        self.asking = false;
         self.exporting = Some(0.0);
-        let (to, p, sounds) = (self.news.0.clone(), self.project.clone(), self.sounds.clone());
+        self.stop = Arc::default();
+        let (to, p, sounds, target, stop) = (self.news.0.clone(), self.project.clone(), self.sounds.clone(), self.target.clone(), self.stop.clone());
         std::thread::spawn(move || {
-            let done = export(&p, &sounds, &file, depth, |part| to.send(News::Exporting(part)).is_ok());
+            let done = export(&p, &sounds, &file, &target, |part| to.send(News::Exporting(part)).is_ok() && !stop.load(Relaxed));
             to.send(News::Exported(file, done))
         });
+    }
+
+    /// The window with everything about the file to come.
+    fn ask(&mut self, ctx: &egui::Context) {
+        let (mut open, mut go) = (true, false);
+        egui::Window::new("Export").open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            ui.set_width(430.0);
+            let before = self.project.clone();
+            let t = &mut self.target;
+            egui::Grid::new("format").num_columns(2).spacing([14.0, 9.0]).show(ui, |ui| {
+                let line = |ui: &mut Ui, name: &str| { ui.label(brand::heading(name, 13.0)); };
+                line(ui, "Format");
+                let r = egui::ComboBox::from_id_salt("format").width(230.0).selected_text(t.format.name()).show_ui(ui, |ui| {
+                    for f in FileFormat::ALL {
+                        ui.selectable_value(&mut t.format, *f, f.name()).on_hover_text(f.about());
+                    }
+                });
+                brand::name(ui, &r.response, "Format");
+                r.response.on_hover_text("The kind of file");
+                t.fit();
+                ui.end_row();
+                ui.label("");
+                ui.add(egui::Label::new(RichText::new(t.format.about()).color(brand::MUTED)).wrap());
+                ui.end_row();
+                if t.format.depths().is_empty() {
+                    line(ui, "Quality");
+                    let r = egui::ComboBox::from_id_salt("quality").width(230.0).selected_text(format!("{} kbps", t.kbps)).show_ui(ui, |ui| {
+                        for k in t.format.bit_rates() {
+                            ui.selectable_value(&mut t.kbps, *k, format!("{k} kbps"));
+                        }
+                    });
+                    brand::name(ui, &r.response, "Quality");
+                    r.response.on_hover_text("More sounds better and makes a larger file");
+                } else {
+                    line(ui, "Bits");
+                    ui.horizontal(|ui| {
+                        for d in t.format.depths() {
+                            let name = if d.bits() == 32 { "32 float".into() } else { d.bits().to_string() };
+                            ui.selectable_value(&mut t.depth, *d, name).on_hover_text("24 for mastering, 16 for CD");
+                        }
+                    });
+                }
+                ui.end_row();
+                line(ui, "Sample rate");
+                ui.horizontal(|ui| {
+                    for r in t.format.rates() {
+                        ui.selectable_value(&mut t.rate, *r, format!("{} kHz", f64::from(*r) / 1000.0)).on_hover_text("48 kHz is the rate of the project, 44.1 kHz the one of CDs");
+                    }
+                });
+                ui.end_row();
+                if !t.format.has_tags() {
+                    return;
+                }
+                let tags = &mut self.project.tags;
+                for (name, text) in [("Title", &mut tags.title), ("Artist", &mut tags.artist), ("Album or show", &mut tags.album), ("Year", &mut tags.year), ("Genre", &mut tags.genre), ("Comment", &mut tags.comment)] {
+                    line(ui, name);
+                    let r = ui.add(egui::TextEdit::singleline(text).desired_width(290.0)).on_hover_text("Shown by players; kept in the project");
+                    brand::name(ui, &r, name);
+                    ui.end_row();
+                }
+                line(ui, "Cover");
+                ui.horizontal(|ui| {
+                    if ui.button("Choose").on_hover_text("A square JPEG or PNG picture").clicked() && let Some(f) = rfd::FileDialog::new().add_filter("Picture", &["jpg", "jpeg", "png"]).pick_file() {
+                        tags.cover = Some(f);
+                    }
+                    match &tags.cover {
+                        Some(f) => {
+                            let name = f.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                            if ui.button("Remove").on_hover_text("Export without a cover").clicked() {
+                                tags.cover = None;
+                            }
+                            ui.add(egui::Label::new(name).truncate());
+                        }
+                        None => { ui.label(RichText::new("none").color(brand::MUTED)); }
+                    }
+                });
+                ui.end_row();
+            });
+            if self.project.tags != before.tags {
+                self.untagged.get_or_insert(before);
+            }
+            ui.add_space(10.0);
+            let b = egui::Button::new(brand::heading("Export", 14.0).color(brand::NAVY)).fill(brand::GOLD);
+            go = ui.add_sized([ui.available_width(), 34.0], b).on_hover_text("Choose where to save it, then make the file").clicked();
+        });
+        self.asking = open;
+        if go {
+            self.export();
+        }
+        // Everything typed while the window was open is one step of undo.
+        if !self.asking && let Some(p) = self.untagged.take() {
+            self.history.remember(p);
+        }
     }
 
     fn add_plugin(&mut self, f: &Found) {
@@ -294,6 +402,7 @@ impl App {
                     self.exporting = None;
                     match done {
                         Ok(()) => self.say(format!("Exported {}", file.display())),
+                        Err(_) if self.stop.load(Relaxed) => self.say("The export was stopped"),
                         Err(e) => self.complain(format!("The export failed: {e:#}")),
                     }
                 }
@@ -393,15 +502,10 @@ impl App {
             self.meters(ui);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let gold = egui::Button::new(brand::heading("Export", 14.0).color(brand::NAVY)).fill(brand::GOLD).min_size(vec2(74.0, 32.0));
-                ui.add_enabled_ui(self.exporting.is_none() && self.project.length() > 0, |ui| {
-                    egui::containers::menu::MenuButton::from_button(gold).ui(ui, |ui| {
-                        for (name, depth) in [("WAV, 16 bit", Depth::Int16), ("WAV, 24 bit", Depth::Int24), ("WAV, 32 bit float", Depth::Float32)] {
-                            if ui.button(name).clicked() {
-                                self.export(depth);
-                            }
-                        }
-                    }).0.on_hover_text("Save the finished mix, with all plugins, as a file");
-                });
+                let ready = self.exporting.is_none() && self.loading == 0 && self.project.length() > 0;
+                if ui.add_enabled(ready, gold).on_hover_text("Save the finished mix, with all plugins, as WAV, MP3, M4A, FLAC and more").clicked() {
+                    self.asking = true;
+                }
                 let button = |ui: &mut Ui, text: &str, on: bool, tip: &str| {
                     ui.add_enabled(on, egui::Button::new(text).min_size(vec2(0.0, 32.0))).on_hover_text(tip).clicked()
                 };
@@ -534,6 +638,9 @@ impl eframe::App for App {
             ui.horizontal_centered(|ui| {
                 if let Some(part) = self.exporting {
                     ui.add(egui::ProgressBar::new(part).desired_width(220.0).text("Exporting"));
+                    if ui.button("Stop").on_hover_text("Stop the export; nothing is left behind").clicked() {
+                        self.stop.store(true, Relaxed);
+                    }
                 } else if self.loading > 0 {
                     ui.spinner();
                     ui.label("Reading files");
@@ -547,5 +654,8 @@ impl eframe::App for App {
         });
         Panel::right("master").exact_size(272.0).frame(frame(brand::LIGHT, 14, 12)).show(ui, |ui| self.master(ui));
         egui::CentralPanel::default().frame(egui::Frame::new().fill(brand::WHITE)).show(ui, |ui| timeline::show(self, ui));
+        if self.asking {
+            self.ask(&ctx);
+        }
     }
 }

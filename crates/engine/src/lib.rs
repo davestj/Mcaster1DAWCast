@@ -3,10 +3,12 @@
 //! Playing and exporting use the same `Desk`, so they sound the same.
 
 mod export;
+mod formats;
 mod player;
 #[allow(dead_code)]
 mod resample;
 mod sound;
+mod tags;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -16,7 +18,8 @@ use anyhow::{Context, Result};
 pub use dawcast_audio::OutputSettings;
 use dawcast_core::{Insert, Moment, Project, gain};
 use dawcast_host::{Load, Remote};
-pub use export::{Depth, export};
+pub use export::export;
+pub use formats::{Depth, Format, Target};
 pub use player::Player;
 pub use sound::{PEAK, Sound};
 

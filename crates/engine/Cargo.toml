@@ -14,3 +14,14 @@ dawcast-core.workspace = true
 dawcast-audio.workspace = true
 dawcast-host.workspace = true
 symphonia.workspace = true
+base64.workspace = true
+md5.workspace = true
+aac.workspace = true
+codec.workspace = true
+flac.workspace = true
+mp3.workspace = true
+ogg.workspace = true
+opus.workspace = true
+vorbis.workspace = true
+
+[lints]

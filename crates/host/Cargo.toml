@@ -52,3 +52,5 @@ path = "src/main.rs"
 name = "test_effect"
 path = "examples/test_effect/main.rs"
 crate-type = ["cdylib"]
+
+[lints]

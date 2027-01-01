@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use dawcast_core::Project;
-use dawcast_engine::{Depth, Sound, Sounds, export};
+use dawcast_engine::{Depth, Format, Sound, Sounds, Target, export};
 use eframe::egui;
 
 #[derive(Default)]
@@ -23,8 +23,16 @@ pub struct Options {
     pub shot: Option<PathBuf>,
     /// Play silently for so many seconds, then report and quit.
     pub play: Option<f32>,
-    /// Export without a window.
+    /// Export without a window; the ending of the file decides the format.
     pub render: Option<PathBuf>,
+    pub bits: Option<u32>,
+    pub kbps: Option<u32>,
+    pub rate: Option<u32>,
+    pub lossless: bool,
+    /// Start with the export window open.
+    pub ask: bool,
+    pub title: Option<String>,
+    pub cover: Option<PathBuf>,
     pub size: Option<[f32; 2]>,
 }
 
@@ -37,6 +45,13 @@ fn options() -> Result<Options> {
             "--shot" => o.shot = Some(next()?.into()),
             "--play" => o.play = Some(next()?.parse()?),
             "--render" => o.render = Some(next()?.into()),
+            "--bits" => o.bits = Some(next()?.parse()?),
+            "--kbps" => o.kbps = Some(next()?.parse()?),
+            "--rate" => o.rate = Some(next()?.parse()?),
+            "--lossless" => o.lossless = true,
+            "--ask" => o.ask = true,
+            "--title" => o.title = Some(next()?),
+            "--cover" => o.cover = Some(next()?.into()),
             "--size" => {
                 let text = next()?;
                 let (w, h) = text.split_once('x').context("--size wants WIDTHxHEIGHT")?;
@@ -74,7 +89,23 @@ fn gather(o: &Options) -> Result<(Project, Sounds)> {
             p.add_plugin(f.format, &f.id, &f.name);
         }
     }
+    if let Some(t) = &o.title {
+        p.tags.title.clone_from(t);
+    }
+    if o.cover.is_some() {
+        p.tags.cover.clone_from(&o.cover);
+    }
     Ok((p, sounds))
+}
+
+fn target(o: &Options, file: &Path) -> Result<Target> {
+    let ending = file.extension().and_then(|e| e.to_str()).unwrap_or_default().to_lowercase();
+    let fits = |f: &&Format| f.ending() == ending && (ending != "m4a" || (**f == Format::M4a) != o.lossless);
+    let mut t = Target::new(*Format::ALL.iter().find(fits).with_context(|| format!("there is no format for .{ending}"))?);
+    t.depth = match o.bits { Some(16) => Depth::Int16, Some(32) => Depth::Float32, None | Some(24) => Depth::Int24, Some(n) => bail!("there are no {n} bits") };
+    t.kbps = o.kbps.unwrap_or(t.kbps);
+    t.rate = o.rate.unwrap_or(t.rate);
+    Ok(t)
 }
 
 fn main() -> Result<()> {
@@ -82,7 +113,7 @@ fn main() -> Result<()> {
     let o = options()?;
     let (project, sounds) = gather(&o)?;
     if let Some(out) = &o.render {
-        export(&project, &sounds, out, Depth::Int24, |_| true)?;
+        export(&project, &sounds, out, &target(&o, out)?, |_| true)?;
         println!("{}: {:.2} s", out.display(), project.length() as f64 / f64::from(project.rate));
         return Ok(());
     }

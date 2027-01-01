@@ -13,3 +13,6 @@
 *.pfx
 *.key
 *.cer
+
+# Made by tools/build-codecs.sh.
+/third_party/
