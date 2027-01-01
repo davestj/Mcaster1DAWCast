@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dawcast_core::{History, Project};
-use dawcast_engine::{Format as FileFormat, OutputSettings, Player, Rack, Sound, Sounds, Target, export, launch};
+use dawcast_engine::{Format as FileFormat, Loudness, OutputSettings, Player, Rack, Sound, Sounds, Target, export, launch};
 use dawcast_host::{Format, Found, Status};
 use eframe::egui::{self, Align, Layout, Panel, RichText, Ui, vec2};
 
@@ -23,7 +23,7 @@ enum News {
     Loaded(PathBuf, anyhow::Result<Sound>),
     Plugins(Vec<Found>),
     Exporting(f32),
-    Exported(PathBuf, anyhow::Result<()>),
+    Exported(PathBuf, anyhow::Result<Option<Loudness>>),
 }
 
 pub struct App {
@@ -83,7 +83,9 @@ impl App {
     pub fn new(options: Options, project: Project, sounds: Sounds) -> Self {
         let news = channel();
         let to = news.0.clone();
-        std::thread::spawn(move || to.send(News::Plugins(dawcast_host::list(None))));
+        if !cfg!(test) {
+            std::thread::spawn(move || to.send(News::Plugins(dawcast_host::list(None))));
+        }
         let test = options.play.is_some() || options.shot.is_some() || options.record.is_some();
         let mut settings = Settings::load();
         if options.input.is_some() {
@@ -384,6 +386,13 @@ impl App {
                     }
                 });
                 ui.end_row();
+                line(ui, "Loudness");
+                ui.horizontal(|ui| {
+                    for (name, l, tip) in [("As it is", None, "Leave the level of the mix alone"), ("-14", Some(-14.0), "LUFS, for music on streaming services"), ("-16", Some(-16.0), "LUFS, for podcasts"), ("-23", Some(-23.0), "LUFS, for radio and TV in Europe; -24 in America is close")] {
+                        ui.selectable_value(&mut t.loudness, l, name).on_hover_text(tip);
+                    }
+                });
+                ui.end_row();
                 if !t.format.has_tags() {
                     return;
                 }
@@ -471,7 +480,8 @@ impl App {
                 News::Exported(file, done) => {
                     self.exporting = None;
                     match done {
-                        Ok(()) => self.say(format!("Exported {}", file.display())),
+                        Ok(None) => self.say(format!("Exported {}", file.display())),
+                        Ok(Some(l)) => self.say(format!("Exported {} at {:.1} LUFS{}", file.display(), l.after, if l.limited { ", as loud as it gets without distortion" } else { "" })),
                         Err(_) if self.stop.load(Relaxed) => self.say("The export was stopped"),
                         Err(e) => self.complain(format!("The export failed: {e:#}")),
                     }
@@ -687,10 +697,10 @@ impl App {
                     ui.add_enabled(on, egui::Button::new(text).min_size(vec2(0.0, 32.0))).on_hover_text(tip).clicked()
                 };
                 let (undo, redo) = self.history.can();
-                if button(ui, "Redo", redo, "Do it again (Shift+Cmd+Z)") { self.redo() }
-                if button(ui, "Undo", undo, "Take the last change back (Cmd+Z)") { self.undo() }
+                if button(ui, "Redo", redo, &brand::keys("Do it again (Shift+Cmd+Z)")) { self.redo() }
+                if button(ui, "Undo", undo, &brand::keys("Take the last change back (Cmd+Z)")) { self.undo() }
                 if button(ui, "Split", self.project.length() > 0, "Cut the clip at the playhead (S)") { self.split() }
-                if button(ui, "Save", true, "Save the project (Cmd+S)") { self.save() }
+                if button(ui, "Save", true, &brand::keys("Save the project (Cmd+S)")) { self.save() }
                 if button(ui, "Open", true, "Open a project") && let Some(f) = rfd::FileDialog::new().add_filter("Mcaster1DAWCast project", &["dawcast"]).pick_file() {
                     self.open(&f);
                 }
@@ -806,6 +816,12 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+        self.show(ui);
+    }
+}
+
+impl App {
+    pub fn show(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         self.update(&ctx);
         timeline::keys(self, &ctx);

@@ -15,6 +15,9 @@ fn home() -> PathBuf {
 
 /// Tests set `DAWCAST_HOME`, so they never touch what belongs to the user.
 fn folder() -> PathBuf {
+    if cfg!(test) {
+        return std::env::temp_dir().join(format!("dawcast-test-{}", std::process::id()));
+    }
     std::env::var_os("DAWCAST_HOME").map_or_else(|| home().join(".mcaster1/Mcaster1DAWCast2"), PathBuf::from)
 }
 

@@ -133,11 +133,13 @@ pub struct Target {
     pub depth: Depth,
     pub kbps: u32,
     pub rate: u32,
+    /// How loud the whole is made, in LUFS. `None` leaves it as it is.
+    pub loudness: Option<f64>,
 }
 
 impl Target {
     pub fn new(format: Format) -> Self {
-        let mut t = Self { format, depth: Depth::Int24, kbps: 192, rate: 48_000 };
+        let mut t = Self { format, depth: Depth::Int24, kbps: 192, rate: 48_000, loudness: None };
         t.fit();
         t
     }

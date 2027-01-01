@@ -88,3 +88,24 @@ fn other_rates_stay_in_place() {
         assert!(back.frames.len().abs_diff(FRAMES) <= 2 && like > 80.0, "{rate}: {like}");
     }
 }
+
+#[test]
+fn loudness_is_reached_without_distortion() {
+    use ebur128::{EbuR128, Mode};
+    let (file, sound) = (Path::new("music"), music());
+    let mut p = Project::default();
+    p.add_file(file, sound.len() as u64, 0);
+    let sounds = Sounds::from([(file.to_owned(), Arc::new(Sound::new(sound)))]);
+    for (wanted, limited) in [(-23.0, false), (-16.0, false), (-5.0, true)] {
+        let out = std::env::temp_dir().join(format!("dawcast-{}-loud{wanted}.wav", std::process::id()));
+        let told = export(&p, &sounds, &out, &Target { loudness: Some(wanted), ..Target::new(Format::Wav) }, |_| true).unwrap().unwrap();
+        let back = Sound::load(&out, 48_000).unwrap();
+        std::fs::remove_file(&out).unwrap();
+        let mut meter = EbuR128::new(2, 48_000, Mode::I | Mode::TRUE_PEAK).unwrap();
+        meter.add_frames_f32(back.frames.as_flattened()).unwrap();
+        let (is, peak) = (meter.loudness_global().unwrap(), 20.0 * meter.true_peak(0).unwrap().max(meter.true_peak(1).unwrap()).log10());
+        println!("wanted {wanted}: {is:.2} LUFS, peak {peak:.2} dB, {told:?}");
+        assert!((is - told.after).abs() < 0.05 && told.limited == limited && peak < -0.95);
+        assert!(limited || (is - wanted).abs() < 0.05);
+    }
+}

@@ -18,7 +18,7 @@ use anyhow::{Context, Result};
 pub use dawcast_audio::{Devices, Event, Input, InputFormat, InputSettings, OutputSettings, Part, Take, watch_devices};
 use dawcast_core::{Insert, Moment, Project, gain};
 use dawcast_host::{Load, Remote};
-pub use export::export;
+pub use export::{Loudness, export};
 pub use formats::{Depth, Format, Target};
 pub use player::Player;
 pub use sound::{PEAK, Sound};

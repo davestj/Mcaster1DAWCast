@@ -15,6 +15,7 @@ dawcast-audio.workspace = true
 dawcast-host.workspace = true
 symphonia.workspace = true
 base64.workspace = true
+ebur128.workspace = true
 md5.workspace = true
 aac.workspace = true
 codec.workspace = true

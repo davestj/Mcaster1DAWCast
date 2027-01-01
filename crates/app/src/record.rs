@@ -162,6 +162,8 @@ impl App {
             Some(id) => all.all.iter().find(|d| d.id == *id).map_or_else(|| "Not connected".into(), |d| d.name.clone()),
         };
         let word = |ui: &mut Ui, text: &str| { ui.add_sized([24.0, 24.0], egui::Label::new(RichText::new(text).color(brand::ON_NAVY).size(12.0))); };
+        // Gives way to the buttons beside it in a narrow window.
+        let wide = (190.0 - (1400.0 - ui.ctx().content_rect().width())).clamp(90.0, 190.0);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
             ui.add_space(5.0);
@@ -170,7 +172,7 @@ impl App {
                 let list: Vec<String> = r.settings.channels.iter().map(|c| (c + 1).to_string()).collect();
                 let text = if list.is_empty() { name(&r.settings.input, &r.devices) } else { format!("{}: {}", name(&r.settings.input, &r.devices), list.join("+")) };
                 ui.add_enabled_ui(!busy, |ui| {
-                    let c = egui::ComboBox::from_id_salt("input").width(190.0).truncate().selected_text(text).show_ui(ui, |ui| {
+                    let c = egui::ComboBox::from_id_salt("input").width(wide).truncate().selected_text(text).show_ui(ui, |ui| {
                         let mut pick = |ui: &mut Ui, text: String, input: Option<String>, channels: Vec<usize>| {
                             let on = r.settings.input == input && r.settings.channels == channels;
                             if ui.selectable_label(on, text).clicked() {
@@ -200,7 +202,7 @@ impl App {
             ui.horizontal(|ui| {
                 word(ui, "Out");
                 ui.add_enabled_ui(!busy, |ui| {
-                    let c = egui::ComboBox::from_id_salt("output").width(190.0).truncate().selected_text(name(&r.settings.output, &r.devices)).show_ui(ui, |ui| {
+                    let c = egui::ComboBox::from_id_salt("output").width(wide).truncate().selected_text(name(&r.settings.output, &r.devices)).show_ui(ui, |ui| {
                         ui.selectable_value(&mut r.settings.output, None, "System default");
                         for d in r.devices.all.iter().filter(|d| d.output.is_some()) {
                             ui.selectable_value(&mut r.settings.output, Some(d.id.clone()), &d.name);

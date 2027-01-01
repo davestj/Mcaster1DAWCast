@@ -15,6 +15,11 @@ pub const GREEN: Color32 = Color32::from_rgb(0x22, 0xc5, 0x5e);
 /// Clipping and errors only. Dark enough for text on white.
 pub const RED: Color32 = Color32::from_rgb(0xdc, 0x26, 0x26);
 
+/// What the keys are called on this system.
+pub fn keys(tip: &str) -> String {
+    if cfg!(target_os = "macos") { tip.into() } else { tip.replace("Cmd", "Ctrl") }
+}
+
 /// Size of everything: text, controls and forms. Cmd+plus and Cmd+minus change it while running.
 pub const SCALE: f32 = 0.82;
 

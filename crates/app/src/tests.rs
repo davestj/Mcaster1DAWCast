@@ -1,0 +1,206 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The window, used the way a person does: with a pointer, a keyboard and what is written on it.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use dawcast_core::{Clip, Project};
+use dawcast_engine::{Sound, Sounds};
+use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, Role, Vec2, pos2, vec2};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+
+use crate::Options;
+use crate::app::App;
+
+/// The smallest window everything has to fit in, at the size everything is drawn.
+const SCREEN: Vec2 = vec2(1147.0 / crate::brand::SCALE, 667.0 / crate::brand::SCALE);
+const SECONDS: u64 = 10;
+const LENGTH: u64 = SECONDS * 48_000;
+
+/// Two tracks with ten seconds each, which fill the timeline.
+fn window() -> Harness<'static, App> {
+    let (mut p, mut sounds) = (Project::default(), Sounds::new());
+    for name in ["one.wav", "two.wav"] {
+        let file = PathBuf::from(name);
+        p.add_file(&file, LENGTH, 0);
+        sounds.insert(file, Arc::new(Sound::new(vec![[0.25, -0.25]; LENGTH as usize])));
+    }
+    let app = App::new(Options::default(), p, sounds);
+    let mut h = Harness::builder().with_size(SCREEN).with_step_dt(1.0 / 60.0).build_ui_state(|ui, app: &mut App| app.show(ui), app);
+    h.run_steps(3);
+    h
+}
+
+fn clip(h: &Harness<'_, App>, track: usize) -> Clip {
+    h.state().project.tracks[track].clips[0].clone()
+}
+
+fn pointer(h: &mut Harness<'_, App>, at: Pos2, pressed: bool) {
+    h.event(Event::PointerMoved(at));
+    h.step();
+    h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+    h.step();
+}
+
+fn drag(h: &mut Harness<'_, App>, from: Pos2, to: Pos2) {
+    pointer(h, from, true);
+    // On the way there, as a hand does it.
+    for i in 1..=8 {
+        h.event(Event::PointerMoved(from + (to - from) * (i as f32 / 8.0)));
+        h.step();
+    }
+    pointer(h, to, false);
+    h.run_steps(2);
+}
+
+fn click(h: &mut Harness<'_, App>, at: Pos2) {
+    pointer(h, at, true);
+    pointer(h, at, false);
+    h.run_steps(2);
+}
+
+fn click_on(h: &mut Harness<'_, App>, name: &str) {
+    let at = place(h, name).center();
+    click(h, at);
+}
+
+fn press(h: &mut Harness<'_, App>, modifiers: Modifiers, key: Key) {
+    h.key_press_modifiers(modifiers, key);
+    h.run_steps(3);
+}
+
+fn place(h: &Harness<'_, App>, name: &str) -> Rect {
+    h.get_by_label(name).rect()
+}
+
+/// Close to what was asked for: a pixel is about 500 frames here.
+fn near(is: u64, wanted: u64) -> bool {
+    is.abs_diff(wanted) < 1_500
+}
+
+#[test]
+fn edges_cut_and_bring_back() {
+    let mut h = window();
+    let all = place(&h, "Clip one.wav");
+    let at = |part: f32| pos2(all.left() + all.width() * part, all.center().y + 10.0);
+    drag(&mut h, at(0.0), at(0.25));
+    let c = clip(&h, 0);
+    assert!(near(c.start, LENGTH / 4) && c.start == c.offset && c.end() == LENGTH, "{c:?}");
+    drag(&mut h, at(1.0), at(0.75));
+    let c = clip(&h, 0);
+    assert!(near(c.end(), LENGTH * 3 / 4), "{c:?}");
+    drag(&mut h, at(0.25), at(-0.1));
+    assert_eq!((clip(&h, 0).start, clip(&h, 0).offset), (0, 0), "no further than the file");
+    press(&mut h, Modifiers::COMMAND, Key::Z);
+    press(&mut h, Modifiers::COMMAND, Key::Z);
+    press(&mut h, Modifiers::COMMAND, Key::Z);
+    assert_eq!(clip(&h, 0).length, LENGTH, "each drag is one step of undo");
+    assert!(!h.state().history.can().0);
+    assert_eq!(clip(&h, 1).length, LENGTH, "the other track stays as it was");
+}
+
+#[test]
+fn dots_fade() {
+    let mut h = window();
+    let (i, o, all) = (place(&h, "Fade in of one.wav"), place(&h, "Fade out of one.wav"), place(&h, "Clip one.wav"));
+    drag(&mut h, i.center(), pos2(all.left() + all.width() * 0.2, i.center().y));
+    drag(&mut h, o.center(), pos2(all.left() + all.width() * 0.6, o.center().y));
+    let c = clip(&h, 0);
+    assert!(near(c.fade_in, LENGTH / 5) && near(c.fade_out, LENGTH * 2 / 5), "{c:?}");
+    assert_eq!((c.start, c.length), (0, LENGTH), "fading moves nothing");
+}
+
+#[test]
+fn clips_move() {
+    let mut h = window();
+    let all = place(&h, "Clip two.wav");
+    let from = all.center() + vec2(0.0, 12.0);
+    drag(&mut h, from, from + vec2(all.width() * 0.1, 0.0));
+    let c = clip(&h, 1);
+    assert!(near(c.start, LENGTH / 10) && c.length == LENGTH && c.offset == 0, "{c:?}");
+    drag(&mut h, from, from - vec2(all.width() * 0.5, 0.0));
+    assert_eq!(clip(&h, 1).start, 0, "nothing is before the start");
+}
+
+#[test]
+fn ruler_split_delete_undo() {
+    let mut h = window();
+    let all = place(&h, "Clip one.wav");
+    // Above both clips, so both are cut.
+    click(&mut h, pos2(all.center().x, all.top() - 18.0));
+    assert!(near(h.state().playhead(), LENGTH / 2), "{}", h.state().playhead());
+    press(&mut h, Modifiers::NONE, Key::S);
+    assert!(h.state().project.tracks.iter().all(|t| t.clips.len() == 2 && t.clips[0].end() == t.clips[1].start));
+    click(&mut h, all.left_center() + vec2(60.0, 12.0));
+    press(&mut h, Modifiers::NONE, Key::Delete);
+    assert_eq!(h.state().project.tracks[0].clips.len(), 1);
+    press(&mut h, Modifiers::COMMAND, Key::Z);
+    press(&mut h, Modifiers::COMMAND, Key::Z);
+    assert!(h.state().project.tracks.iter().all(|t| t.clips.len() == 1));
+    press(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+    assert_eq!(h.state().project.tracks[0].clips.len(), 2, "done again");
+}
+
+#[test]
+fn knobs_and_buttons() {
+    let mut h = window();
+    let k = place(&h, "Master volume").center();
+    drag(&mut h, k, k + vec2(0.0, 30.0));
+    let quiet = h.state().project.master_gain;
+    assert!((-20.0..-8.0).contains(&quiet), "{quiet}");
+    click(&mut h, k);
+    click(&mut h, k);
+    assert_eq!(h.state().project.master_gain, 0.0, "two clicks bring it back");
+    click_on(&mut h, "Mute one");
+    assert!(h.state().project.tracks[0].mute && !h.state().project.tracks[1].mute);
+    click_on(&mut h, "Solo two");
+    assert!(h.state().project.tracks[1].solo);
+    click_on(&mut h, "Undo");
+    assert!(!h.state().project.tracks[1].solo);
+}
+
+#[test]
+fn export_window_takes_tags() {
+    let mut h = window();
+    click_on(&mut h, "Export");
+    let title = h.get_by_role_and_label(Role::TextInput, "Title").rect().center();
+    click(&mut h, title);
+    h.event(Event::Text("Split me, S".into()));
+    h.run_steps(2);
+    let p = &h.state().project;
+    assert_eq!(p.tags.title, "Split me, S");
+    assert!(p.tracks.iter().all(|t| t.clips.len() == 1), "keys typed into a field do nothing else");
+}
+
+/// No two things that can be clicked are on top of each other, and nothing is cut off by the window.
+#[test]
+fn nothing_overlaps() {
+    let mut h = window();
+    for (size, asking) in [(SCREEN, false), (vec2(1040.0, 560.0) / crate::brand::SCALE, false), (SCREEN, true)] {
+        h.set_size(size);
+        h.run_steps(3);
+        if asking {
+            click_on(&mut h, "Export");
+        }
+        let screen = Rect::from_min_size(Pos2::ZERO, size);
+        let roles = [Role::Button, Role::ComboBox, Role::TextInput, Role::Slider, Role::RadioButton];
+        let all: Vec<(String, Rect)> = h.root().children_recursive().map(|n| n.accesskit_node()).filter(|n| roles.contains(&n.role())).filter_map(|n| {
+            let b = n.bounding_box()?;
+            let r = Rect::from_min_max(pos2(b.x0 as f32, b.y0 as f32), pos2(b.x1 as f32, b.y1 as f32));
+            Some((n.label().or_else(|| n.value()).unwrap_or_default(), r))
+        }).collect();
+        assert!(all.len() > 15, "only {} controls were found", all.len());
+        // An open window may cover the timeline, so then only its own controls count.
+        let window = h.query_by_role_and_label(Role::TextInput, "Title").map(|t| t.rect().expand2(vec2(150.0, 400.0)));
+        let all: Vec<_> = all.into_iter().filter(|(_, r)| window.is_none_or(|w| w.contains_rect(*r)) || !asking).collect();
+        for (i, (name, a)) in all.iter().enumerate() {
+            assert!(!name.is_empty(), "a control at {a:?} has no name");
+            assert!(screen.expand(1.0).contains_rect(*a), "{name} leaves the window of {size:?}: {a:?}");
+            for (other, b) in &all[i + 1..] {
+                let both = a.intersect(*b);
+                assert!(both.width() <= 1.0 || both.height() <= 1.0, "{name} and {other} overlap in {size:?}: {a:?} {b:?}");
+            }
+        }
+    }
+}

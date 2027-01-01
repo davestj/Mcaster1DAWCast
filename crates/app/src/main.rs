@@ -6,6 +6,8 @@ mod brand;
 mod controls;
 mod keep;
 mod record;
+#[cfg(test)]
+mod tests;
 mod timeline;
 
 use std::path::{Path, PathBuf};
@@ -37,6 +39,8 @@ pub struct Options {
     pub kbps: Option<u32>,
     pub rate: Option<u32>,
     pub lossless: bool,
+    /// In LUFS.
+    pub loudness: Option<f64>,
     /// Start with the export window open.
     pub ask: bool,
     pub title: Option<String>,
@@ -59,6 +63,11 @@ fn options() -> Result<Options> {
             "--bits" => o.bits = Some(next()?.parse()?),
             "--kbps" => o.kbps = Some(next()?.parse()?),
             "--rate" => o.rate = Some(next()?.parse()?),
+            "--loudness" => o.loudness = Some(next()?.parse()?),
+            "--version" => {
+                println!("Mcaster1DAWCast {}", env!("CARGO_PKG_VERSION"));
+                std::process::exit(0);
+            }
             "--lossless" => o.lossless = true,
             "--ask" => o.ask = true,
             "--title" => o.title = Some(next()?),
@@ -116,6 +125,7 @@ fn target(o: &Options, file: &Path) -> Result<Target> {
     t.depth = match o.bits { Some(16) => Depth::Int16, Some(32) => Depth::Float32, None | Some(24) => Depth::Int24, Some(n) => bail!("there are no {n} bits") };
     t.kbps = o.kbps.unwrap_or(t.kbps);
     t.rate = o.rate.unwrap_or(t.rate);
+    t.loudness = o.loudness;
     Ok(t)
 }
 
@@ -124,8 +134,9 @@ fn main() -> Result<()> {
     let o = options()?;
     let (project, sounds) = gather(&o)?;
     if let Some(out) = &o.render {
-        export(&project, &sounds, out, &target(&o, out)?, |_| true)?;
-        println!("{}: {:.2} s", out.display(), project.length() as f64 / f64::from(project.rate));
+        let l = export(&project, &sounds, out, &target(&o, out)?, |_| true)?;
+        let l = l.map_or_else(String::new, |l| format!(", {:.1} LUFS", l.after));
+        println!("{}: {:.2} s{l}", out.display(), project.length() as f64 / f64::from(project.rate));
         return Ok(());
     }
     let native = eframe::NativeOptions {
