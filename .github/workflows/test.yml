@@ -32,7 +32,6 @@ jobs:
       - run: tools/build-codecs.sh > /dev/null
       - run: cargo test --locked $TESTED
 
-  # Also builds the Windows programs, as the installer is built: with MinGW, not on Windows.
   linux:
     runs-on: ubuntu-22.04
     timeout-minutes: 60
@@ -45,8 +44,8 @@ jobs:
             ~/.cargo/registry
             target
           key: linux-${{ hashFiles('Cargo.lock', 'tools/build-codecs.sh') }}
-      - run: sudo apt-get update -q && sudo apt-get install -qy libasound2-dev libfdk-aac2 mingw-w64 ffmpeg libxkbcommon-dev libwayland-dev
-      - run: rustup update stable --no-self-update && rustup target add x86_64-pc-windows-gnu
+      - run: sudo apt-get update -q && sudo apt-get install -qy libasound2-dev libfdk-aac2 ffmpeg libxkbcommon-dev libwayland-dev
+      - run: rustup update stable --no-self-update
       - run: tools/build-codecs.sh > /dev/null
       - run: cargo test --locked $TESTED
       - name: Export with the finished program, and read it with FFmpeg
@@ -57,7 +56,28 @@ jobs:
             target/release/mcaster1dawcast in.wav --loudness -16 --render out.$f
             ffprobe -v error -show_entries stream=codec_name,sample_rate:format=duration -of csv=p=0 out.$f
           done
-      - run: tools/build-codecs.sh x86_64-w64-mingw32 > /dev/null
+
+  # As the installer is built: with MinGW, not on Windows.
+  windows-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            third_party
+            ~/.cargo/registry
+            target
+          key: windows-${{ hashFiles('Cargo.lock', 'tools/build-codecs.sh') }}
+      - run: sudo apt-get update -q && sudo apt-get install -qy mingw-w64
+      - run: rustup update stable --no-self-update && rustup target add x86_64-pc-windows-gnu
+      - name: Build the codecs
+        run: |
+          tools/build-codecs.sh x86_64-w64-mingw32 > codecs.txt 2>&1 && exit
+          why="$(cat codecs.txt; for l in $(grep -o '[^ ]*\.log' codecs.txt); do grep -iE 'error|undefined|cannot|not found' "$l" | tail -12; tail -8 "$l"; done)"
+          echo "::error title=Codecs::$(cut -c1-250 <<<"$why" | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
+          exit 1
       - name: Build the tests for Windows
         run: |
           cargo build --locked --release -p mcaster1dawcast --target x86_64-pc-windows-gnu
@@ -74,7 +94,7 @@ jobs:
           retention-days: 3
 
   windows:
-    needs: linux
+    needs: windows-build
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
