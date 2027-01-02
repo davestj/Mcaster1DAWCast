@@ -14,14 +14,14 @@ pub struct Help {
 }
 
 /// Name and text. Lines that begin with "- " are steps or points, others paragraphs.
-pub const TOPICS: [(&str, &str); 17] = [
+pub const TOPICS: [(&str, &str); 18] = [
     ("First steps", "Mcaster1DAWCast records, edits, mixes and masters sound.\n\
         - Press Add files, or drop sound files on the window. Each one gets a track.\n\
         - Press Play, or the space bar. Click the ruler at the top to go to another place.\n\
         - Drag clips to move them, and their ends to make them shorter. Drag the small handles at the top corners for fades.\n\
         - Press Export to make a finished file.\n\
         Nothing you do changes your sound files. Undo takes back every step, as far as you like.\n\
-        The buttons at the top right choose what you see: Basic for the essentials, Pro for music and mastering, Podcaster for shows, Guitar for playing through an amp. Changing between them never changes your project."),
+        The buttons at the top right choose what you see: Basic for the essentials, Pro for music and mastering, Podcaster for shows, Guitar for playing through an amp, Publishing for sending files out. Changing between them never changes your project."),
     ("Recording", "- Choose your microphone beside In, at the top. A device with many inputs shows each of them.\n\
         - Press Test and speak. The level should reach green, never red.\n\
         - Put the playhead where the recording should begin, then press Record, or R.\n\
@@ -106,6 +106,14 @@ pub const TOPICS: [(&str, &str); 17] = [
         - Title, artist and cover are shown by players.\n\
         Many files at once converts or masters a whole list.\n\
         If the mix is too loud for the file, you are told, and can make it again without distortion."),
+    ("Publishing", "Publishing mode sends finished files to the places you add.\n\
+        - Press Add a place. A server takes files by SFTP, SCP or HTTPS. WordPress and the Mcaster1 blog get a post with a player.\n\
+        - For WordPress, make an application password there, under Users, Profile. Your usual password doesn't work.\n\
+        - Press Test to see whether the server lets you in. Passwords are kept in the keychain of this computer.\n\
+        - After an export the new file is chosen already. Or press Choose files.\n\
+        - A post is a draft that only you see, unless you choose Public.\n\
+        - Send starts at once, and more files can wait behind it. If the connection breaks, it is tried again.\n\
+        Sent and waiting is the history. Removing something there doesn't remove it from the server."),
     ("Saving and recovery", "Save keeps the project: clips, mixer, effects and notes. Your sound files stay where they are, so don't move or delete them.\n\
         Unsaved work is kept every few seconds. After a crash, you are asked whether to bring it back.\n\
         Projects, recordings and settings are in the folder Mcaster1DAWCaster, in your own folder. On Windows it is in Program Files, Mcaster1."),

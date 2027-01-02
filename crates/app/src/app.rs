@@ -63,6 +63,7 @@ pub struct App {
     pub roll: Option<crate::roll::Roll>,
     pub copied: Vec<dawcast_core::Note>,
     pub hands: crate::hands::Hands,
+    pub publishing: crate::publish::Publishing,
     /// No sound device for keys, in tests.
     #[cfg(test)]
     pub pretend_keys: bool,
@@ -183,6 +184,7 @@ impl App {
             roll: None,
             copied: Vec::new(),
             hands,
+            publishing: crate::publish::Publishing::default(),
             #[cfg(test)]
             pretend_keys: true,
             clipboard: None,
@@ -759,6 +761,7 @@ impl App {
                                 self.complain(format!("{} is distorted: the mix is too loud", file.display()));
                                 self.loud = Some((file, *target, m));
                             } else {
+                                self.publishing.offer(&file, &self.project.tags.title, self.project.told_notes());
                                 self.say(format!("Exported {}{how}", file.display()));
                             }
                         }
@@ -787,6 +790,7 @@ impl App {
         self.run_recorder(ready);
         self.run_session();
         self.run_hands();
+        self.run_publishing();
         self.run_air();
         if self.waiting && ready {
             self.waiting = false;
@@ -973,6 +977,7 @@ impl App {
             self.recorder.arm();
         }
         if std::mem::take(&mut self.options.notes) && let Some(c) = self.project.tracks.iter().flat_map(|t| &t.clips).find(|c| c.notes.is_some()).map(|c| c.id) { self.open_roll(c) }
+        if std::mem::take(&mut self.options.publish) { self.recorder.settings.mode = Mode::Publishing }
         if std::mem::take(&mut self.options.basic) { self.recorder.settings.mode = Mode::Basic }
         if std::mem::take(&mut self.options.help) { self.help = Some(Help::default()) }
         if std::mem::take(&mut self.options.air) {
@@ -1188,6 +1193,7 @@ impl App {
                 Mode::Basic => basic::panel(self, ui),
                 Mode::Podcaster => podcast::panel(self, ui),
                 Mode::Guitar => guitar::panel(self, ui),
+                Mode::Publishing => crate::publish::panel(self, ui),
                 Mode::Pro => { egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| { self.master(ui); crate::song::panel(self, ui) }); }
             }
         });
@@ -1203,6 +1209,7 @@ impl App {
         self.picker(&ctx);
         self.batch_window(&ctx);
         self.questions(&ctx);
+        crate::publish::windows(self, &ctx);
     }
 }
 

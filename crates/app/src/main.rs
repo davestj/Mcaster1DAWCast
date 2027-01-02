@@ -14,6 +14,7 @@ mod help;
 mod keep;
 mod mixer;
 mod podcast;
+mod publish;
 mod record;
 mod roll;
 mod song;
@@ -54,6 +55,8 @@ pub struct Options {
     pub podcast: bool,
     /// Begins with a guitar session, plugged in.
     pub guitar: bool,
+    /// Start in Publishing mode.
+    pub publish: bool,
     /// Start with the first notes open.
     pub notes: bool,
     /// The icon in the tray also in a run for tests.
@@ -153,6 +156,7 @@ fn options() -> Result<Options> {
             "--pick" => o.pick = true,
             "--tray" => o.tray = true,
             "--podcast" => o.podcast = true,
+            "--publish" => o.publish = true,
             "--notes" => o.notes = true,
             "--guitar" => o.guitar = true,
             "--safe" => o.safe = true,

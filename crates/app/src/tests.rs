@@ -1382,3 +1382,69 @@ fn the_tempo_changes_within_a_song() {
     click_on(&mut h, "Remove tempo 2");
     assert!(h.state().project.tempos.is_empty() && clip(&h, 2).length.abs_diff(480_000) < 3);
 }
+
+/// A server is added, asked about, and gets a file; a blog gets a draft.
+#[test]
+fn files_are_published() {
+    use crate::publish::State;
+    let mut h = window();
+    click_on(&mut h, "Publishing mode");
+    for size in [vec2(1040.0, 560.0) / crate::brand::SCALE, SCREEN] {
+        h.set_size(size);
+        h.run_steps(3);
+        apart(&h, size, false);
+    }
+    let write = |h: &mut Harness<'_, App>, name: &str, text: &str| {
+        h.get_by_role_and_label(if name == "Password" { Role::PasswordInput } else { Role::TextInput }, name).focus();
+        h.run_steps(2);
+        h.event(Event::Text(text.into()));
+        h.run_steps(2);
+    };
+    click_on(&mut h, "Add a place");
+    h.run_steps(3);
+    apart(&h, SCREEN, true);
+    click_on(&mut h, "Save place");
+    h.get_by_label("Give the place a name");
+    write(&mut h, "Name", "Home");
+    write(&mut h, "Address", "example.com");
+    write(&mut h, "User", "dave");
+    click_on(&mut h, "Save place");
+    h.get_by_label("Enter the password");
+    write(&mut h, "Password", "hunter2");
+    click_on(&mut h, "Save place");
+    let places = &h.state().recorder.settings.places;
+    assert_eq!((places.len(), places[0].port), (1, 22));
+    assert!(!toml::to_string(&h.state().recorder.settings).unwrap().contains("hunter2"));
+
+    h.state_mut().publishing.pretend = Some(|s, e| Ok(format!("https://example.com/{}/{}", s.name, e.post.title)));
+    h.state_mut().publishing.offer(std::path::Path::new("/a/Mix.mp3"), "", String::new());
+    h.run_steps(2);
+    click_on(&mut h, "Send");
+    h.run_steps(3);
+    assert_eq!(h.state().publishing.entries[0].state, State::Waiting, "a server nobody knows is asked about first");
+    click_on(&mut h, "Yes, it's mine");
+    h.run_steps(4);
+    assert_eq!(h.state().publishing.entries[0].state, State::Sent("https://example.com/Home/Mix".into()));
+    apart(&h, SCREEN, false);
+
+    // A post is a draft unless one chooses otherwise, each time.
+    h.state_mut().recorder.settings.places[0].method = dawcast_publish::Method::WordPress;
+    h.state_mut().publishing.pretend = Some(|_, e| if e.post.live { Ok(String::new()) } else { Err(anyhow::anyhow!("No room").into()) });
+    h.state_mut().publishing.offer(std::path::Path::new("/a/Two.mp3"), "Second", "Hello".into());
+    h.run_steps(2);
+    apart(&h, SCREEN, false);
+    click_on(&mut h, "Public");
+    click_on(&mut h, "Send");
+    h.run_steps(3);
+    assert!(h.state().publishing.entries[1].post.live);
+    h.state_mut().publishing.offer(std::path::Path::new("/a/Three.mp3"), "Third", "Hello".into());
+    h.run_steps(2);
+    click_on(&mut h, "Send");
+    h.run_steps(3);
+    let last = h.state().publishing.entries[2].clone();
+    assert_eq!((last.post.live, last.state), (false, State::Failed("No room".into())));
+    h.state_mut().publishing.pretend = Some(|_, _| Ok(String::new()));
+    h.get_by_label("Try again Three.mp3").click();
+    h.run_steps(4);
+    assert!(matches!(h.state().publishing.entries[2].state, State::Sent(_)));
+}

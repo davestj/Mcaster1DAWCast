@@ -4,7 +4,7 @@ members = ["crates/*"]
 default-members = ["crates/app"]
 
 [workspace.package]
-version = "2.0.21-alpha"
+version = "2.0.22-alpha"
 edition = "2024"
 rust-version = "1.95"
 authors = ["Dave St. John"]
@@ -19,6 +19,7 @@ front = { path = "crates/front" }
 dawcast-audio = { path = "crates/audio" }
 dawcast-host = { path = "crates/host" }
 player-link = { path = "crates/player-link" }
+dawcast-publish = { path = "crates/publish" }
 dawcast-engine = { path = "crates/engine" }
 aac = { path = "crates/aac" }
 codec = { path = "crates/codec" }

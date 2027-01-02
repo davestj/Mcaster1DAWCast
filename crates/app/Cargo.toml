@@ -16,6 +16,7 @@ serde_json.workspace = true
 dawcast-core.workspace = true
 dawcast-engine.workspace = true
 dawcast-host.workspace = true
+dawcast-publish.workspace = true
 player-link.workspace = true
 eframe.workspace = true
 image.workspace = true

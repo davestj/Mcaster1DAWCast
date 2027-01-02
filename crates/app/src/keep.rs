@@ -87,6 +87,8 @@ pub struct Settings {
     pub guitar_buffer: Option<u32>,
     /// The soundboard a new show begins with.
     pub pads: Vec<Pad>,
+    /// Where files are published. Passwords are in the system's keychain.
+    pub places: Vec<dawcast_publish::Server>,
 }
 
 /// What the panel on the right is for. Never changes the project.
@@ -97,6 +99,7 @@ pub enum Mode {
     Podcaster,
     Basic,
     Guitar,
+    Publishing,
 }
 
 impl Settings {
@@ -210,7 +213,7 @@ mod tests {
 
     #[test]
     fn settings_come_back_as_toml() {
-        let s = Settings { input: Some("Mic \"one\"".into()), channels: vec![0, 3], output: None, mode: Mode::Podcaster, no_updates: true, no_air_record: true, hear_guitar: true, metronome: true, bars: true, count_in: Some(2), guitar_buffer: Some(64), pads: vec![Pad { name: "Ding".into(), file: "/a/ding.wav".into() }] };
+        let s = Settings { input: Some("Mic \"one\"".into()), channels: vec![0, 3], output: None, mode: Mode::Podcaster, no_updates: true, no_air_record: true, hear_guitar: true, metronome: true, bars: true, count_in: Some(2), guitar_buffer: Some(64), pads: vec![Pad { name: "Ding".into(), file: "/a/ding.wav".into() }], places: vec![dawcast_publish::Server { name: "My site".into(), address: "https://example.com".into(), ..Default::default() }] };
         s.save().unwrap();
         assert!(std::fs::read_to_string(base().join("Settings/settings.toml")).unwrap().contains("channels"));
         assert_eq!(Settings::load(), s);

@@ -129,18 +129,21 @@ impl App {
 
     pub fn modes(&mut self, ui: &mut Ui) {
         let mut mode = self.recorder.settings.mode;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
-            let all = ui.available_width() - 9.0;
-            // Longer names need more room.
-            for (m, name, share, tip) in [(Mode::Basic, "Basic", 0.22, "Record, cut, clean up and export, with large buttons"), (Mode::Pro, "Pro", 0.19, "Music and mastering: the master and its plugins"), (Mode::Podcaster, "Podcaster", 0.33, "Shows with host, guests and music: microphones, chapters, notes and loudness"), (Mode::Guitar, "Guitar", 0.26, "Play guitar or bass through an amp: tuner, click and recording")] {
-                let on = mode == m;
-                let b = egui::Button::new(brand::heading(name, 12.0).color(if on { brand::NAVY } else { brand::TEXT })).fill(if on { brand::GOLD } else { brand::ACCENT_BG });
-                let r = ui.add_sized([all * share, 26.0], b).on_hover_text(tip);
-                brand::name(ui, &r, &format!("{name} mode"));
-                if r.clicked() { mode = m }
-            }
-        });
+        let all = [(Mode::Basic, "Basic", "Record, cut, clean up and export, with large buttons"), (Mode::Pro, "Pro", "Music and mastering: the master and its plugins"), (Mode::Guitar, "Guitar", "Play guitar or bass through an amp: tuner, click and recording"),
+            (Mode::Podcaster, "Podcaster", "Shows with host, guests and music: microphones, chapters, notes and loudness"), (Mode::Publishing, "Publishing", "Send finished files to your server, WordPress or blog")];
+        for row in all.chunks(3) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                let wide = (ui.available_width() - 3.0 * (row.len() - 1) as f32) / row.len() as f32;
+                for (m, name, tip) in row {
+                    let on = mode == *m;
+                    let b = egui::Button::new(brand::heading(name, 12.0).color(if on { brand::NAVY } else { brand::TEXT })).fill(if on { brand::GOLD } else { brand::ACCENT_BG });
+                    let r = ui.add_sized([wide, 24.0], b).on_hover_text(*tip);
+                    brand::name(ui, &r, &format!("{name} mode"));
+                    if r.clicked() { mode = *m }
+                }
+            });
+        }
         ui.add_space(8.0);
         if mode != self.recorder.settings.mode {
             self.recorder.settings.mode = mode;

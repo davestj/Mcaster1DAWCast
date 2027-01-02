@@ -1,0 +1,25 @@
+[package]
+name = "dawcast-publish"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# In step with Mcaster1PodBooth, where the ways to servers come from.
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+keyring = "4"
+# `ring` is the library that the rest of the program uses. The usual features would bring in a second one, aws-lc.
+ring = "0.17"
+russh = { version = "0.67", default-features = false, features = ["ring", "rsa"] }
+russh-sftp = "4"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { version = "1", features = ["rt", "net", "time", "io-util", "fs", "macros"] }
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
+
+[lints]
+workspace = true
