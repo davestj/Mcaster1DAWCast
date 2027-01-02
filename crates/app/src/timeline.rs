@@ -5,6 +5,7 @@ use dawcast_engine::PEAK;
 use eframe::egui::{self, Align2, FontId, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
 use crate::app::App;
+use crate::keep::Mode;
 use crate::automate::{self, LANE, SLIM, Time, side};
 use crate::{brand, controls, wave};
 use dawcast_core::{Control, MASTER};
@@ -105,7 +106,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     }
     let corner = Rect::from_min_size(area.min, vec2(HEADER, RULER)).shrink2(vec2(12.0, 3.0));
     let mut top = ui.new_child(egui::UiBuilder::new().max_rect(corner));
-    app.write_button(&mut top, corner.size());
+    if app.recorder.settings.mode != Mode::Basic { app.write_button(&mut top, corner.size()) }
 
     let body = Rect::from_min_max(pos2(area.left(), ruler.bottom()), area.max);
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(body));
@@ -312,7 +313,7 @@ fn outline(app: &App, painter: &egui::Painter, c: &dawcast_core::Clip, rect: Rec
 /// The name of a strip and the button for its line.
 fn title(app: &mut App, ui: &mut Ui, id: u64, name: &str, rect: Rect) {
     let mut ui = ui.new_child(egui::UiBuilder::new().id_salt(("title", id)).max_rect(rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
-    app.lane_button(&mut ui, id, name);
+    if app.recorder.settings.mode != Mode::Basic { app.lane_button(&mut ui, id, name) }
     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui.add(egui::Label::new(brand::heading(name, 13.5)).truncate()));
 }
 
@@ -388,8 +389,9 @@ pub fn keys(app: &mut App, ctx: &egui::Context) {
     if app.wave.is_some() {
         return wave::keys(app, ctx);
     }
-    if pressed(M::NONE, Key::X) { app.show_mixer() }
-    if pressed(M::NONE, Key::W) { app.automation.writing = !app.automation.writing }
+    let all = app.recorder.settings.mode != Mode::Basic;
+    if all && pressed(M::NONE, Key::X) { app.show_mixer() }
+    if all && pressed(M::NONE, Key::W) { app.automation.writing = !app.automation.writing }
     if pressed(M::NONE, Key::E) { app.edit_chosen() }
     if pressed(M::NONE, Key::S) { app.split() }
     if pressed(M::NONE, Key::F) { app.fit = true }

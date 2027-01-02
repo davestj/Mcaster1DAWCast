@@ -19,6 +19,8 @@ use crate::keep::{self, Keeper, Mode, Rescue, Settings};
 use crate::record::Goes;
 use crate::record::Recorder;
 use crate::air::Air;
+use crate::basic;
+use crate::help::{self, Help};
 use crate::spectrum::Spectrum;
 use crate::updates::{self, Updates};
 use crate::wave::{self, Wave};
@@ -72,6 +74,8 @@ pub struct App {
     /// An export that is distorted, until it is decided what to do about it.
     pub loud: Option<(PathBuf, Target, Made)>,
     pub updates: Updates,
+    /// The guide, while it is open.
+    pub help: Option<Help>,
     /// The live show.
     pub air: Option<Air>,
     /// Asks whether to end it.
@@ -144,6 +148,7 @@ impl App {
             board: Board::default(),
             loud: None,
             updates: Updates::default(),
+            help: None,
             air: None,
             ending: false,
             began: 0,
@@ -399,7 +404,7 @@ impl App {
         });
     }
 
-    fn add_files(&mut self, files: Vec<PathBuf>) {
+    pub fn add_files(&mut self, files: Vec<PathBuf>) {
         for f in files {
             if f.extension().is_some_and(|e| e == "dawcast") { self.open(&f) } else { self.load(f) }
         }
@@ -903,6 +908,8 @@ impl App {
 
     /// Runs for tests: play, take a picture, report, quit.
     fn scripted(&mut self, ctx: &egui::Context) {
+        if std::mem::take(&mut self.options.basic) { self.recorder.settings.mode = Mode::Basic }
+        if std::mem::take(&mut self.options.help) { self.help = Some(Help::default()) }
         if std::mem::take(&mut self.options.air) {
             self.recorder.settings.no_air_record = true;
             self.go_on_air();
@@ -1104,17 +1111,23 @@ impl App {
                     let r = ui.add(if new.is_some() { b.fill(brand::GOLD) } else { b.frame(false) }).on_hover_text("About this version, and whether there is a newer one");
                     brand::name(ui, &r, "Version");
                     if r.clicked() { self.about = true }
+                    if ui.add(egui::Button::new("Help").min_size(vec2(44.0, 20.0))).on_hover_text("How everything works, and all keys (F1)").clicked() { self.help = if self.help.is_some() { None } else { Some(Help::default()) } }
                     ui.label(format!("{} Hz", self.project.rate));
                 });
             });
         });
         Panel::right("master").exact_size(272.0).frame(frame(brand::LIGHT, 14, 12)).show(ui, |ui| {
             self.modes(ui);
-            if self.recorder.settings.mode == Mode::Podcaster { podcast::panel(self, ui) } else { self.master(ui) }
+            match self.recorder.settings.mode {
+                Mode::Basic => basic::panel(self, ui),
+                Mode::Podcaster => podcast::panel(self, ui),
+                Mode::Pro => self.master(ui),
+            }
         });
         egui::CentralPanel::default().frame(egui::Frame::new().fill(brand::WHITE)).show(ui, |ui| {
             if self.wave.is_some() { wave::show(self, ui) } else if self.mixer.open { mixer::show(self, ui) } else { timeline::show(self, ui) }
         });
+        help::show(self, &ctx);
         if self.about { self.show_about(&ctx) }
         if self.asking {
             self.ask(&ctx);

@@ -397,6 +397,33 @@ fn batch_window_fits() {
     assert!(h.query_by_role_and_label(Role::TextInput, "Title").is_none(), "one window at a time");
 }
 
+fn apart(h: &Harness<'_, App>, size: Vec2, asking: bool) {
+    let screen = Rect::from_min_size(Pos2::ZERO, size);
+    let roles = [Role::Button, Role::ComboBox, Role::TextInput, Role::Slider, Role::RadioButton];
+    let all: Vec<(String, Rect)> = h.root().children_recursive().map(|n| n.accesskit_node()).filter(|n| roles.contains(&n.role())).filter_map(|n| {
+        let b = n.bounding_box()?;
+        let r = Rect::from_min_max(pos2(b.x0 as f32, b.y0 as f32), pos2(b.x1 as f32, b.y1 as f32));
+        Some((n.label().or_else(|| n.value()).unwrap_or_default(), r))
+    }).collect();
+    assert!(all.len() > 15, "only {} controls were found", all.len());
+    // An open window may cover the timeline, so then only its own controls count.
+    let window = h.query_by_role_and_label(Role::TextInput, "Title").map(|t| t.rect().expand2(vec2(150.0, 400.0)));
+    let all: Vec<_> = all.into_iter().filter(|(_, r)| window.is_none_or(|w| w.contains_rect(*r)) || !asking).collect();
+    // What is scrolled under the line at the bottom is cut off there.
+    let line = h.get_by_label("Version").rect().top() - 2.0;
+    let seen = |name: &str, r: &Rect| if ["Version", "Help"].contains(&name) { *r } else { r.intersect(Rect::everything_above(line)) };
+    for (i, (name, a)) in all.iter().enumerate() {
+        assert!(!name.is_empty(), "a control at {a:?} has no name");
+        // The panel on the right scrolls.
+        if a.top() > line && a.left() > size.x - 290.0 && !["Version", "Help"].contains(&name.as_str()) { continue }
+        assert!(screen.expand(1.0).contains_rect(*a), "{name} leaves the window of {size:?}: {a:?}");
+        for (other, b) in &all[i + 1..] {
+            let both = seen(name, a).intersect(seen(other, b));
+            assert!(both.width() <= 1.0 || both.height() <= 1.0, "{name} and {other} overlap in {size:?}: {a:?} {b:?}");
+        }
+    }
+}
+
 /// No two things that can be clicked are on top of each other, and nothing is cut off by the window.
 #[test]
 fn nothing_overlaps() {
@@ -441,30 +468,7 @@ fn nothing_overlaps() {
         if asking {
             click_on(&mut h, "Export");
         }
-        let screen = Rect::from_min_size(Pos2::ZERO, size);
-        let roles = [Role::Button, Role::ComboBox, Role::TextInput, Role::Slider, Role::RadioButton];
-        let all: Vec<(String, Rect)> = h.root().children_recursive().map(|n| n.accesskit_node()).filter(|n| roles.contains(&n.role())).filter_map(|n| {
-            let b = n.bounding_box()?;
-            let r = Rect::from_min_max(pos2(b.x0 as f32, b.y0 as f32), pos2(b.x1 as f32, b.y1 as f32));
-            Some((n.label().or_else(|| n.value()).unwrap_or_default(), r))
-        }).collect();
-        assert!(all.len() > 15, "only {} controls were found", all.len());
-        // An open window may cover the timeline, so then only its own controls count.
-        let window = h.query_by_role_and_label(Role::TextInput, "Title").map(|t| t.rect().expand2(vec2(150.0, 400.0)));
-        let all: Vec<_> = all.into_iter().filter(|(_, r)| window.is_none_or(|w| w.contains_rect(*r)) || !asking).collect();
-        // What is scrolled under the line at the bottom is cut off there.
-        let line = h.get_by_label("Version").rect().top() - 2.0;
-        let seen = |name: &str, r: &Rect| if name == "Version" { *r } else { r.intersect(Rect::everything_above(line)) };
-        for (i, (name, a)) in all.iter().enumerate() {
-            assert!(!name.is_empty(), "a control at {a:?} has no name");
-            // The panel on the right scrolls.
-            if a.top() > line && a.left() > size.x - 290.0 && name != "Version" { continue }
-            assert!(screen.expand(1.0).contains_rect(*a), "{name} leaves the window of {size:?}: {a:?}");
-            for (other, b) in &all[i + 1..] {
-                let both = seen(name, a).intersect(seen(other, b));
-                assert!(both.width() <= 1.0 || both.height() <= 1.0, "{name} and {other} overlap in {size:?}: {a:?} {b:?}");
-            }
-        }
+        apart(&h, size, asking);
     }
 }
 
@@ -1047,4 +1051,55 @@ fn a_show_goes_on_air() {
     click_on(&mut h, "End it");
     assert!(!h.state().on_air());
     wait(&mut h, "gone", &|| hub.player().is_none());
+}
+
+/// Cleaning, fades and files with one click each, and nothing there that needs more knowledge.
+#[test]
+fn basic_mode_does_it_with_one_click() {
+    let mut h = window();
+    click_on(&mut h, "Basic mode");
+    assert!(h.query_by_label("Write moves").is_none() && h.query_by_label("Automation of one").is_none());
+    h.event(Event::Key { key: Key::X, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    assert!(!h.state().mixer.open, "the mixer isn't for this mode");
+    let c = clip(&h, 0).id;
+    h.state_mut().chosen = Some(c);
+    for size in [vec2(1040.0, 560.0) / crate::brand::SCALE, SCREEN] {
+        h.set_size(size);
+        h.run_steps(3);
+        apart(&h, size, false);
+    }
+    let before = h.state().project.clone();
+    click_on(&mut h, "Fade in");
+    click_on(&mut h, "Fade out");
+    assert_eq!((clip(&h, 0).fade_in, clip(&h, 0).fade_out), (96_000, 96_000));
+    click_on(&mut h, "Fade in");
+    assert_eq!(clip(&h, 0).fade_in, 0);
+    click_on(&mut h, "Clean up this voice");
+    assert_eq!(h.state().project.tracks[0].inserts.len(), 4);
+    click_on(&mut h, "Clean up this voice");
+    assert!(h.state().project.tracks[0].inserts.is_empty());
+    (0..5).for_each(|_| h.state_mut().undo());
+    assert_eq!(h.state().project.tracks, before.tracks);
+    click_on(&mut h, "Podcast");
+    let t = &h.state().target;
+    assert!(t.format == dawcast_engine::Format::Mp3 && t.loudness == Some(-16.0) && h.query_by_role_and_label(Role::TextInput, "Title").is_some());
+}
+
+#[test]
+fn help_opens_and_finds() {
+    let mut h = window();
+    click_on(&mut h, "Help");
+    assert!(h.query_by_role_and_label(Role::Button, "First steps").is_some() && h.query_by_role_and_label(Role::Button, "Keys").is_some());
+    // The text is below its heading, in lines of a good width.
+    let first = h.get_by_label_contains("records, edits, mixes").rect();
+    let step = h.get_by_label_contains("Press Add files").rect();
+    assert!(step.top() > first.bottom() && step.width() > 250.0, "{first:?} {step:?}");
+    click_on(&mut h, "Search the help");
+    h.event(Event::Text("chapter".into()));
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::Button, "Podcast shows").is_some() && h.query_by_role_and_label(Role::Button, "Recording").is_none());
+    for (name, text) in crate::help::TOPICS {
+        assert!(!name.is_empty() && text.len() > 100, "{name}");
+    }
 }

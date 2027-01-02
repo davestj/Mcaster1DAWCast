@@ -4,11 +4,13 @@
 mod air;
 mod app;
 mod automate;
+mod basic;
 mod batch;
 mod board;
 mod brand;
 mod controls;
 mod effects;
+mod help;
 mod keep;
 mod mixer;
 mod panels;
@@ -35,6 +37,9 @@ pub struct Options {
     pub files: Vec<PathBuf>,
     /// Ids of plugins for the master.
     pub plugins: Vec<String>,
+    /// Basic mode, and the help.
+    pub basic: bool,
+    pub help: bool,
     /// Send the show to DSP Encoder 2.
     pub air: bool,
     /// Play the first sound of the soundboard when the playhead is this many seconds on.
@@ -143,6 +148,8 @@ fn options() -> Result<Options> {
             "--safe" => o.safe = true,
             "--window" => o.window = true,
             "--air" => o.air = true,
+            "--basic" => o.basic = true,
+            "--help-window" => o.help = true,
             "--hit" => o.hit = Some(next()?.parse()?),
             "--lines" => o.lines = true,
             "--effect" => o.effects.push(next()?.parse()?),

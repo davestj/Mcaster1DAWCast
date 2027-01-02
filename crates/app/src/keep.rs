@@ -86,6 +86,7 @@ pub enum Mode {
     #[default]
     Pro,
     Podcaster,
+    Basic,
 }
 
 impl Settings {

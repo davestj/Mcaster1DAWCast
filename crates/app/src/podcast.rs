@@ -16,7 +16,7 @@ use crate::record::Goes;
 const WANTED: f64 = -16.0;
 
 /// An effect, the preset to begin with, and values that differ from it.
-type Link = (&'static str, usize, &'static [(usize, f32)]);
+pub type Link = (&'static str, usize, &'static [(usize, f32)]);
 
 /// Thumps and clicks go first, then the voice is evened out, and in the end everyone is equally loud.
 const VOICE: [Link; 4] = [("mc1.podcast.plosive", 0, &[]), ("mc1.podcast.mouth_click", 2, &[]), ("mc1.channel.286s", 2, &[]), ("mc1.podcast.loudness_match", 1, &[(0, -18.0)])];
@@ -42,7 +42,7 @@ fn clock(frame: u64, rate: u32) -> String {
 }
 
 impl App {
-    fn add_links(&mut self, strip: u64, links: &[Link], key: Option<u64>) {
+    pub fn add_links(&mut self, strip: u64, links: &[Link], key: Option<u64>) {
         for (id, preset, own) in links {
             let Some(about) = mc1::find(id) else { continue };
             let mut values = about.preset(*preset);
@@ -131,8 +131,8 @@ impl App {
         let mut mode = self.recorder.settings.mode;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            let wide = (ui.available_width() - 4.0) / 2.0;
-            for (m, name, tip) in [(Mode::Pro, "Pro", "Music and mastering: the master and its plugins"), (Mode::Podcaster, "Podcaster", "Shows with host, guests and music: microphones, chapters, notes and loudness")] {
+            let wide = (ui.available_width() - 8.0) / 3.0;
+            for (m, name, tip) in [(Mode::Basic, "Basic", "Record, cut, clean up and export, with large buttons"), (Mode::Pro, "Pro", "Music and mastering: the master and its plugins"), (Mode::Podcaster, "Podcaster", "Shows with host, guests and music: microphones, chapters, notes and loudness")] {
                 let on = mode == m;
                 let b = egui::Button::new(brand::heading(name, 13.0).color(if on { brand::NAVY } else { brand::TEXT })).fill(if on { brand::GOLD } else { brand::ACCENT_BG });
                 let r = ui.add_sized([wide, 26.0], b).on_hover_text(tip);
@@ -143,6 +143,11 @@ impl App {
         ui.add_space(8.0);
         if mode != self.recorder.settings.mode {
             self.recorder.settings.mode = mode;
+            if mode == Mode::Basic {
+                self.mixer.open = false;
+                self.automation.shown.clear();
+                self.automation.writing = false;
+            }
             if let Err(e) = self.recorder.settings.save() { self.complain(format!("The settings can't be saved: {e}")) }
         }
     }

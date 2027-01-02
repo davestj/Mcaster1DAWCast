@@ -3,7 +3,7 @@
 Digital audio workstation in Rust. Plan and decisions: `docs/PLAN.md`. Notes that don't belong in this public repo: `docs/NOTES.local.md`.
 The C++ app in `../Mcaster1DAWCast_OLD` is a read-only reference and holds the old history. Never push from there.
 
-## State: phase 3 done, 2.0.16-alpha
+## State: phase 3 done, 2.0.17-alpha
 
 Works: files on tracks (WAV, AIFF, FLAC, MP3, M4A, Ogg Vorbis and Opus), moving, splitting, trimming, fades, undo, volume, pan,
 mute, solo, recording while the rest plays, choice of devices, mixer with buses and sends, AU and VST3 on tracks, buses and the master, projects, recovery after a crash, export
@@ -57,6 +57,8 @@ Limits for now: every edit renders the whole file again, in the window's thread;
 - Live shows: `engine/src/live.rs` mixes the tracks once more with the microphones in it (`Desk::run_live`), in time with `Player::place_at`;
   `app/src/air.rs` sends that to DSP Encoder 2 through `player-link` (from Mcaster1DSPEncoder2, keep the protocol the same). `--air` in
   test runs, with `MC1ENC_DATA_DIR` set to a folder of their own, or the sound goes to Dave's encoder.
+- `app/src/basic.rs`: Basic mode, without mixer and automation. `app/src/help.rs`: the guide; every new control or key goes into it.
+  `--basic` and `--help-window` in test runs.
 - `core/src/automation.rs`: lines of points (`Control`, `Lane`); `desk.rs` follows them every 64 frames, plugins in other processes every block;
   `app/src/automate.rs` draws and writes them. Move a control through `App::steer` and read it with `App::now`, never directly.
 - `host`, `audio`: copied from Mcaster1MovieMate on 2027-01-01. `engine/src/resample.rs` is from Mcaster1DSPEncoder2, the decoder from
