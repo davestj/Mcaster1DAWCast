@@ -9,6 +9,7 @@ Unicode true
 !define NAME "Mcaster1DAWCast"
 !define TITLE "Mcaster1DAWCast"
 !define SITE "https://mcaster1.com/mcaster1dawcast/"
+!define DATA "$PROGRAMFILES64\Mcaster1\Mcaster1DAWCaster"
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\${NAME}"
 
 Name "${TITLE} ${VERSION}"
@@ -57,6 +58,15 @@ Section "${TITLE}" PROGRAM
     WriteUninstaller "$INSTDIR\Uninstall.exe"
     CreateShortcut "$SMPROGRAMS\${TITLE}.lnk" "$INSTDIR\${NAME}.exe"
 
+    ; Recordings, projects and settings. Users may write here, and only here, so the program never has to ask for more rights.
+    ; It holds no programs. S-1-5-32-545 are the users of this computer, in every language.
+    CreateDirectory "${DATA}"
+    nsExec::ExecToLog '"$SYSDIR\icacls.exe" "${DATA}" /grant "*S-1-5-32-545:(OI)(CI)M"'
+    Pop $0
+    ${If} $0 != 0
+        DetailPrint "${DATA} can't be opened for all users. The program will use the folder of each user."
+    ${EndIf}
+
     WriteRegStr HKLM "Software\${NAME}" "Folder" "$INSTDIR"
     WriteRegStr HKLM "${UNINSTALL}" "DisplayName" "${TITLE}"
     WriteRegStr HKLM "${UNINSTALL}" "DisplayVersion" "${VERSION}"
@@ -93,5 +103,5 @@ Section "Uninstall"
     RMDir "$INSTDIR"
     DeleteRegKey HKLM "${UNINSTALL}"
     DeleteRegKey HKLM "Software\${NAME}"
-    ; The settings and recordings of the user stay.
+    ; Settings, projects and recordings stay in ${DATA}.
 SectionEnd

@@ -3,7 +3,7 @@
 Digital audio workstation in Rust. Plan and decisions: `docs/PLAN.md`. Notes that don't belong in this public repo: `docs/NOTES.local.md`.
 The C++ app in `../Mcaster1DAWCast_OLD` is a read-only reference and holds the old history. Never push from there.
 
-## State: phase 3 done, 2.0.9-alpha
+## State: phase 3 done, 2.0.10-alpha
 
 Works: files on tracks (WAV, AIFF, FLAC, MP3, M4A, Ogg Vorbis and Opus), moving, splitting, trimming, fades, undo, volume, pan,
 mute, solo, recording while the rest plays, choice of devices, mixer with buses and sends, AU and VST3 on tracks, buses and the master, projects, recovery after a crash, export
@@ -54,7 +54,9 @@ Limits for now: every edit renders the whole file again, in the window's thread;
 - `codec`, `aac`, `flac`, `mp3`, `opus`, `ogg`, `vorbis`, `link.rs`: from Mcaster1Studio2 on 2027-01-01; added here: `first_again`,
   `mp3::Encoder::for_file`, `aac::Encoder::lossless`. `engine/src/formats.rs` writes the files, `tags.rs` what players show.
 - `app`: the window. `brand.rs` has all colors, `controls.wgsl` the 3D models, `timeline.rs` the tracks,
-  `record.rs` recording and devices, `keep.rs` settings and recovery (`~/.mcaster1/Mcaster1DAWCast2`).
+  `record.rs` recording and devices, `keep.rs` settings, recovery and folders:
+  `~/Mcaster1DAWCaster` with `Recordings`, `Projects` and `Settings`; on Windows `C:\Program Files\Mcaster1\Mcaster1DAWCaster`, which the
+  installer makes writable for all users, or the user's folder if it isn't there (Dave, 2027-01-01).
 
 ## Rules
 

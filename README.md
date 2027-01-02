@@ -16,6 +16,8 @@ A digital audio workstation in Rust: multitrack, loops, wave editing and masteri
 - **Planned:** loops and MIDI, MC1 effects as plugins for other programs, a mode for podcasts, publishing. See
   [docs/PLAN.md](docs/PLAN.md).
 
+Recordings, projects and settings are in `~/Mcaster1DAWCaster`, and on Windows in `C:\Program Files\Mcaster1\Mcaster1DAWCaster`.
+
 Build: Rust, then `tools/build-codecs.sh` once and `cargo build --release`. `packaging/` makes the installers, on a Mac, for all
 three systems.
 

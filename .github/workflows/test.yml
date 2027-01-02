@@ -109,6 +109,9 @@ jobs:
           for t in *-*.exe; do echo "== $t"; ./$t; done
       - name: Export with the finished program
         run: |
+          # As the installer leaves it, and without it.
+          ./mcaster1dawcast.exe --folder > folder.txt; cat folder.txt; grep -qF 'Program Files\Mcaster1\Mcaster1DAWCaster' folder.txt
+          icacls 'C:\Program Files\Mcaster1\Mcaster1DAWCaster' //grant '*S-1-5-32-545:(OI)(CI)M'
           ./mcaster1dawcast.exe --effects > effects.txt; echo "exit $?"; cat effects.txt
           python - <<'P'
           import math, struct, wave

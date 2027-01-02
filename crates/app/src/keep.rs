@@ -4,21 +4,63 @@
 use std::fs::File;
 use std::io::{Seek, Write};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use anyhow::{Context, Result};
 use dawcast_core::Project;
 use serde::{Deserialize, Serialize};
 
+const NAME: &str = "Mcaster1DAWCaster";
+
 fn home() -> PathBuf {
     std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map_or_else(std::env::temp_dir, PathBuf::from)
 }
 
+/// Something can be written there. Folders that are missing are made.
+fn open_to_us(folder: &Path) -> bool {
+    let probe = folder.join(format!("write-test-{}", std::process::id()));
+    let fine = std::fs::create_dir_all(folder).is_ok() && std::fs::write(&probe, b"").is_ok();
+    let _ = std::fs::remove_file(probe);
+    fine
+}
+
+/// The first of these folders we may write to, or else the last.
+fn first_open(places: Vec<PathBuf>) -> PathBuf {
+    let last = places.last().cloned().unwrap_or_default();
+    places.into_iter().find(|p| open_to_us(p)).unwrap_or(last)
+}
+
+/// Everything of ours: recordings, projects and settings. On Windows the installer makes one below Program Files that all
+/// users may write to; without it, and on other systems, it is in the user's own folder.
 /// Tests set `DAWCAST_HOME`, so they never touch what belongs to the user.
+pub fn base() -> PathBuf {
+    static PLACE: OnceLock<PathBuf> = OnceLock::new();
+    PLACE.get_or_init(|| {
+        if cfg!(test) {
+            return std::env::temp_dir().join(format!("dawcast-test-{}", std::process::id()));
+        }
+        if let Some(h) = std::env::var_os("DAWCAST_HOME") {
+            return h.into();
+        }
+        let shared = std::env::var_os("ProgramW6432").or_else(|| std::env::var_os("ProgramFiles")).filter(|_| cfg!(windows));
+        first_open(shared.map(|p| PathBuf::from(p).join("Mcaster1").join(NAME)).into_iter().chain([home().join(NAME)]).collect())
+    }).clone()
+}
+
 fn folder() -> PathBuf {
-    if cfg!(test) {
-        return std::env::temp_dir().join(format!("dawcast-test-{}", std::process::id()));
-    }
-    std::env::var_os("DAWCAST_HOME").map_or_else(|| home().join(".mcaster1/Mcaster1DAWCast2"), PathBuf::from)
+    base().join("Settings")
+}
+
+/// Where projects are saved unless the user goes elsewhere.
+pub fn projects() -> PathBuf {
+    let folder = base().join("Projects");
+    let _ = std::fs::create_dir_all(&folder);
+    folder
+}
+
+/// Where versions before 2.0.10 kept settings and unsaved work.
+fn old_folder() -> Option<PathBuf> {
+    (!cfg!(test) && std::env::var_os("DAWCAST_HOME").is_none()).then(|| home().join(".mcaster1/Mcaster1DAWCast2"))
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -33,22 +75,22 @@ pub struct Settings {
 
 impl Settings {
     pub fn load() -> Self {
-        std::fs::read(folder().join("settings.json")).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default()
+        if let Ok(text) = std::fs::read_to_string(folder().join("settings.toml")) {
+            return toml::from_str(&text).unwrap_or_default();
+        }
+        old_folder().and_then(|f| std::fs::read(f.join("settings.json")).ok()).and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default()
     }
 
     pub fn save(&self) -> Result<()> {
         std::fs::create_dir_all(folder())?;
-        Ok(std::fs::write(folder().join("settings.json"), serde_json::to_vec_pretty(self)?)?)
+        Ok(std::fs::write(folder().join("settings.toml"), toml::to_string_pretty(self)?)?)
     }
 }
 
-/// Where a new recording goes: beside the project, or into the music folder before it is saved.
+/// Where a new recording goes: with the others, in a folder for each project that has a name.
 pub fn new_take(project: Option<&Path>) -> PathBuf {
-    let folder = match (std::env::var_os("DAWCAST_HOME"), project) {
-        (_, Some(p)) => p.with_extension("").with_added_extension("audio"),
-        (Some(h), None) => PathBuf::from(h).join("recordings"),
-        (None, None) => home().join("Music/Mcaster1DAWCast"),
-    };
+    let all = base().join("Recordings");
+    let folder = project.and_then(Path::file_stem).map_or(all.clone(), |name| all.join(name));
     (1..).map(|n| folder.join(format!("Recording {n}.wav"))).find(|f| !f.exists()).unwrap_or_default()
 }
 
@@ -100,7 +142,8 @@ impl Drop for Keeper {
 
 /// What a crashed run left behind, with its file.
 pub fn left_behind() -> Option<(PathBuf, Rescue)> {
-    for f in std::fs::read_dir(folder()).ok()?.flatten() {
+    let all = [Some(folder()), old_folder()].into_iter().flatten().filter_map(|f| std::fs::read_dir(f).ok());
+    for f in all.flatten().flatten() {
         let (path, name) = (f.path(), f.file_name().to_string_lossy().into_owned());
         if !name.starts_with("unsaved-") || File::open(&path).is_ok_and(|f| f.try_lock().is_err()) {
             continue;
@@ -113,4 +156,37 @@ pub fn left_behind() -> Option<(PathBuf, Rescue)> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_come_back_as_toml() {
+        let s = Settings { input: Some("Mic \"one\"".into()), channels: vec![0, 3], output: None };
+        s.save().unwrap();
+        assert!(std::fs::read_to_string(base().join("Settings/settings.toml")).unwrap().contains("channels"));
+        assert_eq!(Settings::load(), s);
+    }
+
+    #[test]
+    fn recordings_go_to_their_folder_and_replace_nothing() {
+        let first = new_take(Some(Path::new("/elsewhere/My Show.dawcast")));
+        assert_eq!(first, base().join("Recordings/My Show/Recording 1.wav"));
+        std::fs::create_dir_all(first.parent().unwrap()).unwrap();
+        std::fs::write(&first, b"").unwrap();
+        assert_eq!(new_take(Some(Path::new("/elsewhere/My Show.dawcast"))), base().join("Recordings/My Show/Recording 2.wav"));
+        assert!(new_take(None).starts_with(base().join("Recordings")));
+    }
+
+    #[test]
+    fn a_closed_folder_is_passed_by() {
+        let (file, open) = (base().join("only-a-file"), base().join("open"));
+        std::fs::create_dir_all(base()).unwrap();
+        std::fs::write(&file, b"").unwrap();
+        // Nothing can be made below a file, as below a folder without permission.
+        assert_eq!(first_open(vec![file.join("Mcaster1"), open.clone()]), open);
+        assert_eq!(std::fs::read_dir(&open).unwrap().count(), 0, "the test leaves nothing");
+    }
 }

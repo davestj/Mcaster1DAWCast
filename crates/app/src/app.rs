@@ -375,7 +375,7 @@ impl App {
 
     pub fn save(&mut self) {
         self.keep_settings();
-        let chosen = self.file.clone().or_else(|| rfd::FileDialog::new().add_filter("Mcaster1DAWCast project", &["dawcast"]).set_file_name("Untitled.dawcast").save_file());
+        let chosen = self.file.clone().or_else(|| rfd::FileDialog::new().set_directory(keep::projects()).add_filter("Mcaster1DAWCast project", &["dawcast"]).set_file_name("Untitled.dawcast").save_file());
         let Some(file) = chosen else { return };
         match self.project.save(&file) {
             Ok(()) => {
@@ -796,7 +796,7 @@ impl App {
                 if button(ui, "Edit", self.project.length() > 0 && self.wave.is_none(), "Open the chosen clip in the wave editor (E, or double click it)") { self.edit_chosen() }
                 if button(ui, "Split", self.project.length() > 0 && self.wave.is_none(), "Cut the clip at the playhead (S)") { self.split() }
                 if button(ui, "Save", true, &brand::keys("Save the project (Cmd+S)")) { self.save() }
-                if button(ui, "Open", true, "Open a project") && let Some(f) = rfd::FileDialog::new().add_filter("Mcaster1DAWCast project", &["dawcast"]).pick_file() {
+                if button(ui, "Open", true, "Open a project") && let Some(f) = rfd::FileDialog::new().set_directory(keep::projects()).add_filter("Mcaster1DAWCast project", &["dawcast"]).pick_file() {
                     self.open(&f);
                 }
                 if button(ui, "Add files", true, "Put sound files on new tracks") && let Some(f) = rfd::FileDialog::new().add_filter("Sound", &FILES).pick_files() {

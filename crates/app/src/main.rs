@@ -108,6 +108,10 @@ fn options() -> Result<Options> {
                 println!("{} MC1 effects, {} of them don't work {silent:?}", mc1::all().count(), silent.len());
                 std::process::exit(i32::from(!silent.is_empty()));
             }
+            "--folder" => {
+                println!("{}", keep::base().display());
+                std::process::exit(0);
+            }
             "--plugins" => {
                 dawcast_host::list(None).iter().filter(|f| !f.instrument).for_each(|f| println!("{} | {} | {}", f.kind, f.maker, f.name));
                 std::process::exit(0);
