@@ -18,7 +18,6 @@ use crate::Effect;
 
 const CLASS: *const u16 = w!("Mcaster1DAWCastPlugin");
 const STYLE: u32 = WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
-const EXTRA: u32 = WS_EX_TOPMOST;
 
 pub struct Screen;
 
@@ -69,7 +68,7 @@ impl Screen {
     pub fn open(&mut self, title: &str, effect: &dyn Effect) -> Result<Window> {
         let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
         let (at, unset) = (CW_USEDEFAULT, null_mut());
-        let window = unsafe { CreateWindowExW(EXTRA, CLASS, title.as_ptr(), STYLE, at, at, 640, 400, unset, unset, GetModuleHandleW(null()), null()) };
+        let window = unsafe { CreateWindowExW(0, CLASS, title.as_ptr(), STYLE, at, at, 640, 400, unset, unset, GetModuleHandleW(null()), null()) };
         ensure!(!window.is_null(), "no window: {}", std::io::Error::last_os_error());
         let window = Window(window);
         effect.open(window.0.cast())?;
@@ -83,6 +82,10 @@ impl Window {
     pub fn present(&self) {
         unsafe {
             ShowWindow(self.0, SW_SHOWNORMAL);
+            // Windows may refuse to let a process in the background come forward, but not to lift its window for a moment.
+            for place in [HWND_TOPMOST, HWND_NOTOPMOST] {
+                SetWindowPos(self.0, place, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+            }
             SetForegroundWindow(self.0);
         }
     }
@@ -92,7 +95,8 @@ impl Window {
     }
 
     pub fn unhide(&self) {
-        unsafe { ShowWindow(self.0, SW_SHOWNOACTIVATE) };
+        // Right behind the window that came to the front.
+        unsafe { SetWindowPos(self.0, GetForegroundWindow(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW) };
     }
 
     pub fn visible(&self) -> bool {
@@ -130,7 +134,7 @@ impl Window {
         }
         unsafe {
             let mut r = RECT { left: 0, top: 0, right: size.0, bottom: size.1 };
-            AdjustWindowRectEx(&mut r, STYLE, 0, EXTRA);
+            AdjustWindowRectEx(&mut r, STYLE, 0, 0);
             SetWindowPos(self.0, null_mut(), 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
         }
     }

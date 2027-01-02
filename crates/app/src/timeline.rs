@@ -46,6 +46,19 @@ pub fn playhead(p: &egui::Painter, head: f32, y: egui::Rangef, top: f32) {
     p.add(egui::Shape::convex_polygon(vec![pos2(head - 7.0, top - 12.0), pos2(head + 7.0, top - 12.0), pos2(head, top)], brand::GOLD, Stroke::NONE));
 }
 
+/// How near a clip has to come, in points, to be caught.
+const SNAP: f32 = 8.0;
+
+impl App {
+    /// Where a clip that is moved ends up: at the start of the project, the playhead or another clip, if it is that near.
+    fn catch(&self, clip: u64, to: u64, length: u64, near: u64) -> u64 {
+        let others = self.project.tracks.iter().flat_map(|t| &t.clips).filter(|c| c.id != clip).flat_map(|c| [c.start, c.end()]);
+        let places: Vec<u64> = others.chain([0, self.playhead()]).collect();
+        let all = places.iter().copied().chain(places.iter().filter_map(|p| p.checked_sub(length)));
+        all.filter(|p| p.abs_diff(to) <= near).min_by_key(|p| p.abs_diff(to)).unwrap_or(to)
+    }
+}
+
 pub fn show(app: &mut App, ui: &mut Ui) {
     let area = ui.available_rect_before_wrap();
     let rate = app.project.rate as f32;
@@ -55,15 +68,19 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         app.scroll = 0.0;
         app.zoom = (lanes.width() - BEFORE - 24.0) / (app.project.length().max(app.project.rate as u64 * 10) as f32 / rate);
     }
-    let pointer = ui.input(|i| i.pointer.hover_pos()).filter(|p| lanes.contains(*p));
+    let (pointer, mut moved) = (ui.input(|i| i.pointer.hover_pos()).filter(|p| lanes.contains(*p)), false);
     if let Some(p) = pointer {
         let (zoom, scroll) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta()));
+        moved = zoom != 1.0 || scroll.x != 0.0;
         // The time below the pointer stays there.
         let at = app.scroll + f64::from((p.x - lanes.left() - BEFORE) / app.zoom);
         app.zoom = (app.zoom * zoom).clamp(0.5, rate * 4.0);
         app.scroll = at - f64::from((p.x + scroll.x - lanes.left() - BEFORE) / app.zoom);
     }
     app.scroll = app.scroll.max(0.0);
+    let seconds = f64::from((lanes.width() - BEFORE) / app.zoom);
+    let head = (app.playhead() as f64 / f64::from(rate) - app.scroll) / seconds;
+    if let Some(by) = app.turn_page(ui, moved, head, seconds) { app.scroll = (app.scroll + by).max(0.0) }
     let (zoom, scroll) = (app.zoom, app.scroll);
     let left = lanes.left() + BEFORE;
     let x = |frame: u64| left + ((frame as f64 / f64::from(rate) - scroll) * f64::from(zoom)) as f32;
@@ -165,9 +182,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 }
                 if r.dragged() {
                     app.grabbed += f64::from(r.drag_delta().x / zoom * rate);
-                    if let Some(c) = app.project.clip_mut(c.id) {
-                        c.start = app.grabbed.max(0.0).round() as u64;
-                    }
+                    let mut to = app.grabbed.max(0.0).round() as u64;
+                    if !ui.input(|i| i.modifiers.alt) { to = app.catch(c.id, to, c.length, (SNAP / zoom * rate) as u64) }
+                    if let Some(c) = app.project.clip_mut(c.id) { c.start = to }
                     app.changed();
                 }
                 painter.rect_filled(rect, 6.0, if chosen { brand::WHITE } else { brand::ACCENT_BG });

@@ -63,6 +63,8 @@ pub struct App {
     until: u64,
     /// Play as soon as the plugins are ready.
     waiting: bool,
+    /// Keep the playhead in sight. Off while someone looks at another place.
+    pub follow: bool,
     rack: Rack,
     /// Everything installed, once it is known.
     plugins: Option<Vec<Found>>,
@@ -123,6 +125,7 @@ impl App {
         Self {
             until: 0,
             waiting: options.play.is_some(),
+            follow: true,
             asking: options.ask,
             options,
             saved: project.clone(),
@@ -232,6 +235,7 @@ impl App {
         }
         self.player = None;
         self.place = to;
+        self.follow = true;
         self.waiting |= plays;
     }
 
@@ -243,8 +247,26 @@ impl App {
             if !(from..to).contains(&self.place) {
                 self.place = from;
             }
+            // Nobody wants to wait through the silence before the first clip.
+            if self.wave.is_none() {
+                self.place = self.place.max(self.project.tracks.iter().flat_map(|t| &t.clips).map(|c| c.start).min().unwrap_or(0));
+            }
+            self.follow = true;
             self.waiting = true;
         }
+    }
+
+    /// How far to scroll, in seconds, so that the playhead is in sight. It turns pages, as notes are read.
+    /// `head` is where it is in the view, from 0 to 1.
+    pub fn turn_page(&mut self, ui: &Ui, moved: bool, head: f64, seconds: f64) -> Option<f64> {
+        if moved {
+            self.follow = false;
+        } else if (0.0..=1.0).contains(&head) {
+            self.follow = true;
+        } else if self.follow && !ui.input(|i| i.pointer.any_down()) {
+            return Some((head - 0.05) * seconds);
+        }
+        None
     }
 
     pub fn plays(&self) -> bool {
@@ -618,6 +640,7 @@ impl App {
         }
         let state = |id: &u64| self.rack.get(id).map(|r| r.status());
         let ready = self.loading == 0 && !ids.iter().any(|i| state(i) == Some(Status::Loading));
+        if ready && std::mem::take(&mut self.options.window) { self.rack.values().for_each(|r| r.show()) }
         self.run_recorder(ready);
         if self.waiting && ready {
             self.waiting = false;
@@ -636,6 +659,7 @@ impl App {
             } else if ended {
                 self.stop();
                 self.place = self.stretch().0;
+                self.follow = true;
             }
             ctx.request_repaint();
         } else {
@@ -752,7 +776,7 @@ impl App {
             }
         } else if self.leaving {
             let answers = [("Save", "Save the project, then close"), ("Don't save", "Close and lose the changes"), ("Cancel", "Keep working")];
-            match ask("Save your changes?", "This project has changes that aren't saved.", &answers) {
+            match ask("Save your changes?", "What isn't saved is lost, also what you did in the windows of plugins.", &answers) {
                 Some(0) => {
                     self.save();
                     self.leaving = false;

@@ -3,7 +3,7 @@
 Digital audio workstation in Rust. Plan and decisions: `docs/PLAN.md`. Notes that don't belong in this public repo: `docs/NOTES.local.md`.
 The C++ app in `../Mcaster1DAWCast_OLD` is a read-only reference and holds the old history. Never push from there.
 
-## State: phase 3 done, 2.0.12-alpha
+## State: phase 3 done, 2.0.13-alpha
 
 Works: files on tracks (WAV, AIFF, FLAC, MP3, M4A, Ogg Vorbis and Opus), moving, splitting, trimming, fades, undo, volume, pan,
 mute, solo, recording while the rest plays, choice of devices, mixer with buses and sends, AU and VST3 on tracks, buses and the master, projects, recovery after a crash, export
@@ -72,4 +72,7 @@ Limits for now: every edit renders the whole file again, in the window's thread;
 - `brand::SCALE` sizes the whole interface. Dave wants it compact (2027-01-01).
 - Every control has a tooltip and a name for screen readers. Nothing overlaps at 1147 x 667.
 - Plugin IDs of our own effects never contain a maker's brand.
+- Windows of plugins are ordinary windows, never always on top (Dave, 2027-01-02). `--window` opens them in test runs; debug builds
+  can't open those of JUCE plugins such as LANDR (a check in objc2), so use a release build.
+- The view follows the playhead (`App::turn_page`) unless someone scrolled away; Play skips silence before the first clip.
 - Never change a device's sample rate. Test runs are silent and stay in the background.

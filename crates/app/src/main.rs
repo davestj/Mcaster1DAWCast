@@ -32,6 +32,8 @@ pub struct Options {
     pub files: Vec<PathBuf>,
     /// Ids of plugins for the master.
     pub plugins: Vec<String>,
+    /// Open the windows of the plugins as soon as they are ready.
+    pub window: bool,
     /// Begin with a new show.
     pub podcast: bool,
     /// The icon in the tray also in a run for tests.
@@ -129,6 +131,7 @@ fn options() -> Result<Options> {
             "--pick" => o.pick = true,
             "--tray" => o.tray = true,
             "--podcast" => o.podcast = true,
+            "--window" => o.window = true,
             "--lines" => o.lines = true,
             "--effect" => o.effects.push(next()?.parse()?),
             "--spectrum" => (o.edit, o.spectrum) = (true, true),

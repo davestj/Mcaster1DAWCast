@@ -878,3 +878,55 @@ fn a_show_evens_out_its_voices() {
     // Half of it is pauses, so the whole is below the -18 that the words have.
     assert!((-23.0..-16.0).contains(&host) && a < -0.9 && b < -0.9, "host {host:.1}, peaks {a:.1} and {b:.1}");
 }
+
+/// Play begins where there is something to hear, and the view goes along.
+#[test]
+fn the_playhead_stays_with_the_music() {
+    let mut h = window();
+    let app = h.state_mut();
+    app.project.tracks.truncate(1);
+    app.project.tracks[0].clips[0].start = 100 * 48_000;
+    app.fit = true;
+    h.run_steps(2);
+    h.state_mut().toggle();
+    assert_eq!(h.state().playhead(), 100 * 48_000, "no silence before the first clip");
+    h.state_mut().stop();
+    // Close up, the playhead is far outside. Every place it goes to comes into sight.
+    for at in [100u64, 104, 109, 0, 101] {
+        h.state_mut().zoom = 400.0;
+        h.state_mut().seek(at * 48_000, true);
+        h.run_steps(2);
+        let (scroll, at) = (h.state().scroll, at as f64);
+        assert!((scroll..scroll + 2.0).contains(&at), "{at} s isn't in sight from {scroll} s on");
+    }
+    // Who looks at another place while it plays is left alone.
+    let all = place(&h, "Clip one.wav").center();
+    h.event(Event::PointerMoved(all));
+    h.run_steps(1);
+    for _ in 0..12 {
+        h.event(Event::MouseWheel { unit: eframe::egui::MouseWheelUnit::Point, delta: vec2(-400.0, 0.0), modifiers: Modifiers::NONE, phase: eframe::egui::TouchPhase::Move, source: eframe::egui::MouseWheelSource::Unknown });
+        h.run_steps(1);
+    }
+    h.run_steps(20);
+    assert!(h.state().scroll > 103.0, "jumped back to {}", h.state().scroll);
+    h.state_mut().toggle();
+    h.run_steps(1);
+    assert!(h.state().scroll < 102.0, "play shows the playhead again");
+}
+
+/// A clip that was moved by accident is easily put back to the very start.
+#[test]
+fn moved_clips_catch() {
+    let mut h = window();
+    let all = place(&h, "Clip two.wav");
+    let from = all.center() + vec2(0.0, 12.0);
+    drag(&mut h, from, from + vec2(all.width() * 0.2, 0.0));
+    assert!(near(clip(&h, 1).start, LENGTH / 5));
+    drag(&mut h, from + vec2(all.width() * 0.2, 0.0), from + vec2(5.0, 0.0));
+    assert_eq!(clip(&h, 1).start, 0, "caught by the start");
+    drag(&mut h, from, from + vec2(all.width() * 0.3, 0.0));
+    h.state_mut().seek(LENGTH / 2, true);
+    h.run_steps(2);
+    drag(&mut h, from + vec2(all.width() * 0.3, 0.0), from + vec2(all.width() * 0.5 + 4.0, 0.0));
+    assert_eq!(clip(&h, 1).start, LENGTH / 2, "caught by the playhead");
+}

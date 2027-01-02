@@ -49,7 +49,7 @@ impl Screen {
         };
         unsafe { window.setReleasedWhenClosed(false) };
         window.setTitle(&NSString::from_str(title));
-        window.setLevel(NSFloatingWindowLevel);
+        // An ordinary window: a click on Mcaster1DAWCast brings that to the front, a click on the plugin's name this one.
         let content = window.contentView().context("window has no content")?;
         effect.open(Retained::as_ptr(&content).cast_mut().cast())?;
         if let Some((w, h)) = effect.size() {

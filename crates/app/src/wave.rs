@@ -322,11 +322,18 @@ fn area(app: &mut App, ui: &mut Ui) {
     if std::mem::take(&mut w.fit) {
         (w.zoom, w.scroll) = (least, 0.0);
     }
+    let mut moved = false;
     if let Some(p) = ui.input(|i| i.pointer.hover_pos()).filter(|p| area.contains(*p)) {
         let (zoom, scroll) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta()));
+        moved = zoom != 1.0 || scroll.x != 0.0;
         let at = w.scroll + f64::from((p.x - area.left() - EDGE) / w.zoom);
         w.zoom = (w.zoom * zoom).clamp(least.min(most) * 0.5, most);
         w.scroll = at - f64::from((p.x + scroll.x - area.left() - EDGE) / w.zoom);
+    }
+    if (c.start..=c.end()).contains(&app.playhead()) {
+        let seconds = wide / f64::from(w.zoom);
+        let head = ((app.playhead() - c.start) as f64 / rate - w.scroll) / seconds;
+        if let Some(by) = app.turn_page(ui, moved, head, seconds) { w.scroll += by }
     }
     w.scroll = w.scroll.clamp(0.0, (c.length as f64 / rate - wide / f64::from(w.zoom)).max(0.0));
     let (left, zoom, scroll) = (area.left() + EDGE, f64::from(w.zoom), w.scroll);
