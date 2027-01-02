@@ -6,7 +6,7 @@ use std::io::{BufWriter, Seek, SeekFrom, Write};
 
 use anyhow::{Context, Result, ensure};
 use codec::{Mode, Settings};
-use dawcast_core::Tags;
+use dawcast_core::Project;
 
 use crate::tags::{Written, atom};
 
@@ -201,11 +201,11 @@ fn bad(e: codec::Error) -> anyhow::Error {
 
 impl Output {
     /// `frames` is the exact length to come.
-    pub fn new(file: File, target: &Target, tags: &Tags, frames: u64) -> Result<Self> {
+    pub fn new(file: File, target: &Target, p: &Project, frames: u64) -> Result<Self> {
         let f = target.format;
         ensure!(f.rates().contains(&target.rate), "{} can't have {} Hz", f.name(), target.rate);
         ensure!(f.depths().is_empty() || f.depths().contains(&target.depth), "{} can't have {} bits", f.name(), target.depth.bits());
-        let tags = Written::new(tags)?;
+        let tags = Written::new(p)?;
         let mode = match f { Format::Mp3 => Mode::Cbr, Format::Opus => Mode::Vbr, _ => Mode::Abr };
         let settings = Settings { sample_rate: target.rate, channels: 2, bitrate_kbps: target.kbps, mode, quality: 8 };
         let bits = target.depth.bits();

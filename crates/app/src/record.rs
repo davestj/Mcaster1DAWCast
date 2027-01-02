@@ -9,7 +9,7 @@ use dawcast_engine::{Devices, Event, Input, InputFormat, InputSettings, Part, Ta
 use eframe::egui::{self, RichText, Ui, vec2};
 
 use crate::app::App;
-use crate::keep::{Settings, new_take};
+use crate::keep::{Mode, Settings, new_take, new_takes};
 use crate::brand;
 
 #[derive(Default)]
@@ -18,7 +18,8 @@ enum State {
     Off,
     /// Record was pressed; device or plugins aren't ready yet.
     Waiting,
-    Running { path: PathBuf, from: u64 },
+    /// The files, and the track of each.
+    Running { takes: Vec<(PathBuf, Option<u64>)>, from: u64 },
     Finishing { from: u64 },
 }
 
@@ -29,16 +30,31 @@ pub struct Recorder {
     state: State,
     /// Where the first moment of the shared clock would be in the project.
     zero: Option<i64>,
-    /// Where finished takes go: their first frame, and the first one that is shown.
-    pub takes: HashMap<PathBuf, (i64, u64)>,
+    /// The files of the last recording, and the track of each.
+    parts: Vec<(PathBuf, Option<u64>)>,
+    /// Where finished takes go.
+    pub takes: HashMap<PathBuf, Goes>,
+    /// The next finished take is the first of a recording, so undo goes back to before it.
+    pub fresh: bool,
     watch: Receiver<anyhow::Result<Devices>>,
     devices: Devices,
     level: f32,
 }
 
+/// Where a finished take belongs.
+#[derive(Debug, Clone, Copy)]
+pub struct Goes {
+    /// Where its first frame would be.
+    pub first: i64,
+    /// The first one that is shown.
+    pub from: u64,
+    /// The track, or a new one.
+    pub track: Option<u64>,
+}
+
 impl Recorder {
     pub fn new(settings: Settings) -> Self {
-        Self { settings, input: None, format: None, state: State::Off, zero: None, takes: HashMap::new(), watch: watch_devices(), devices: Devices::default(), level: 0.0 }
+        Self { settings, input: None, format: None, state: State::Off, zero: None, parts: Vec::new(), takes: HashMap::new(), fresh: false, watch: watch_devices(), devices: Devices::default(), level: 0.0 }
     }
 
     pub fn busy(&self) -> bool {
@@ -49,8 +65,26 @@ impl Recorder {
         if let State::Running { from, .. } = self.state { Some(from) } else { None }
     }
 
-    pub fn running(&self) -> Option<(PathBuf, u64)> {
-        if let State::Running { path, from } = &self.state { Some((path.clone(), *from)) } else { None }
+    pub fn running(&self) -> Vec<(PathBuf, u64, Option<u64>)> {
+        if let State::Running { takes, from } = &self.state { takes.iter().map(|(p, t)| (p.clone(), *from, *t)).collect() } else { Vec::new() }
+    }
+
+    /// Whether it is recorded right now on this track.
+    pub fn records_on(&self, track: u64) -> bool {
+        matches!(&self.state, State::Running { takes, .. } if takes.iter().any(|t| t.1 == Some(track)))
+    }
+
+    /// How many inputs the chosen device has, as far as is known.
+    pub fn inputs(&self) -> usize {
+        let chosen = self.devices.all.iter().filter(|d| d.input.is_some()).find(|d| self.settings.input.as_ref().is_none_or(|i| *i == d.id));
+        let open = self.format.as_ref().map(|f| usize::from(f.inputs));
+        open.or_else(|| chosen.and_then(|d| d.input.as_ref()).filter(|_| self.settings.input.is_some()).map(|i| usize::from(i.channels))).unwrap_or(2)
+    }
+
+    /// Loudest sample of some inputs since it was last asked for, while the input is on.
+    pub fn peak(&self, inputs: &[usize]) -> Option<f32> {
+        let i = self.input.as_ref()?;
+        Some(inputs.iter().map(|c| i.peak(*c)).fold(0.0, f32::max))
     }
 
     fn arm(&mut self) {
@@ -70,6 +104,9 @@ impl App {
     pub fn record(&mut self) {
         if self.recorder.busy() {
             return self.stop();
+        }
+        if self.recorder.settings.mode == Mode::Podcaster && self.project.tracks.iter().any(|t| t.talks()) && !self.project.tracks.iter().any(|t| t.talks() && !t.inputs.is_empty()) {
+            return self.complain("Nobody has a microphone yet. Choose one beside a name on the right.");
         }
         self.stop();
         self.wave = None;
@@ -104,9 +141,14 @@ impl App {
                 Event::Ready(f) => self.recorder.format = Some(f),
                 Event::Finished(takes) => {
                     let from = match self.recorder.state { State::Running { from, .. } | State::Finishing { from } => from, _ => 0 };
+                    let tracks = self.recorder.parts.clone();
                     self.stop();
                     self.recorder.state = State::Off;
-                    takes.into_iter().for_each(|t| self.place(t, from));
+                    self.recorder.fresh = true;
+                    for t in takes {
+                        let track = tracks.iter().find(|p| p.0 == t.path).and_then(|p| p.1);
+                        self.place(t, from, track);
+                    }
                 }
                 Event::Failed(e) => {
                     self.stop();
@@ -119,13 +161,23 @@ impl App {
             self.recorder.level = i.levels().iter().fold(self.recorder.level * 0.85, |m, l| m.max(l.1));
         }
         if matches!(self.recorder.state, State::Waiting) && self.recorder.format.is_some() && ready {
-            let (path, from) = (new_take(self.project_file()), self.playhead());
-            if let Some(i) = &self.recorder.input {
-                i.start(vec![Part { path: path.clone(), channels: Vec::new() }], None);
+            let from = self.playhead();
+            match self.parts() {
+                Ok(parts) => {
+                    let takes: Vec<_> = parts.iter().map(|(p, t)| (p.path.clone(), *t)).collect();
+                    self.recorder.parts.clone_from(&takes);
+                    if let Some(i) = &self.recorder.input {
+                        i.start(parts.into_iter().map(|p| p.0).collect(), None);
+                    }
+                    self.recorder.zero = None;
+                    self.recorder.state = State::Running { takes, from };
+                    self.start_player();
+                }
+                Err(e) => {
+                    self.recorder.state = State::Off;
+                    self.complain(e);
+                }
             }
-            self.recorder.zero = None;
-            self.recorder.state = State::Running { path, from };
-            self.start_player();
         }
         // The clock of the output settles in the first moments.
         if let State::Running { from, .. } = self.recorder.state
@@ -136,12 +188,28 @@ impl App {
         }
     }
 
-    fn place(&mut self, t: Take, from: u64) {
+    /// What is recorded where: in a show everyone with a microphone on a track of their own, otherwise one new track.
+    fn parts(&self) -> Result<Vec<(Part, Option<u64>)>, String> {
+        let talks: Vec<_> = self.project.tracks.iter().filter(|t| t.talks() && !t.inputs.is_empty()).collect();
+        if self.recorder.settings.mode != Mode::Podcaster || talks.is_empty() {
+            return Ok(vec![(Part { path: new_take(self.project_file()), channels: Vec::new() }, None)]);
+        }
+        if let Some(f) = &self.recorder.format
+            && let Some((t, c)) = talks.iter().find_map(|t| Some((t, t.inputs.iter().find(|c| **c >= usize::from(f.inputs))?)))
+        {
+            return Err(format!("{} can't be recorded: {} has no input {}. Choose another one on the right.", t.name, f.device, c + 1));
+        }
+        let names: Vec<String> = talks.iter().map(|t| t.name.clone()).collect();
+        let files = new_takes(self.project_file(), &names);
+        Ok(talks.iter().zip(files).map(|(t, path)| (Part { path, channels: t.inputs.clone() }, Some(t.id))).collect())
+    }
+
+    fn place(&mut self, t: Take, from: u64, track: Option<u64>) {
         if t.frames == 0 {
             return self.complain("Nothing was recorded");
         }
         let first = self.recorder.zero.map_or(from as i64, |z| z + (t.started as f64 / 1e9 * f64::from(self.project.rate)).round() as i64);
-        self.recorder.takes.insert(t.path.clone(), (first, from));
+        self.recorder.takes.insert(t.path.clone(), Goes { first, from, track });
         if t.digital_silence {
             self.complain("Only silence was recorded. Check the input, and System Settings, Privacy & Security, Microphone.");
         } else if t.lost_frames > 0 {

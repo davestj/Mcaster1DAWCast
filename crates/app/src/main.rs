@@ -10,6 +10,7 @@ mod effects;
 mod keep;
 mod mixer;
 mod panels;
+mod podcast;
 mod record;
 mod spectrum;
 #[cfg(test)]
@@ -31,6 +32,8 @@ pub struct Options {
     pub files: Vec<PathBuf>,
     /// Ids of plugins for the master.
     pub plugins: Vec<String>,
+    /// Begin with a new show.
+    pub podcast: bool,
     /// The icon in the tray also in a run for tests.
     pub tray: bool,
     /// Save a picture of the window and quit.
@@ -125,6 +128,7 @@ fn options() -> Result<Options> {
             "--mixer" => o.mixer = true,
             "--pick" => o.pick = true,
             "--tray" => o.tray = true,
+            "--podcast" => o.podcast = true,
             "--lines" => o.lines = true,
             "--effect" => o.effects.push(next()?.parse()?),
             "--spectrum" => (o.edit, o.spectrum) = (true, true),
@@ -233,6 +237,7 @@ fn main() -> Result<()> {
             let lines = if o.lines { project.automation.iter().map(|l| l.control).collect() } else { Vec::new() };
             let (mixer, effects) = (o.mixer, o.effects.iter().filter_map(|n| ours.get(*n).copied()).collect());
             let pick = o.pick.then_some(MASTER);
+            let podcast = o.podcast;
             let scripted = o.play.is_some() || o.shot.is_some() || o.record.is_some();
             let wanted = !scripted || o.tray;
             let mut app = app::App::new(o, project, sounds);
@@ -245,6 +250,7 @@ fn main() -> Result<()> {
             }
             (app.mixer.open, app.mixer.effects) = (mixer, effects);
             app.mixer.picking = pick;
+            if podcast { app.begin_show() }
             lines.into_iter().for_each(|c| app.show_line(c));
             if edit {
                 app.edit_chosen();

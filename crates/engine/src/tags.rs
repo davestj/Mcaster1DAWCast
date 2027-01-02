@@ -3,12 +3,14 @@
 
 use anyhow::{Context, Result, bail};
 use base64::Engine as _;
-use dawcast_core::Tags;
+use dawcast_core::Project;
 
 pub struct Written {
     /// Names as in Vorbis comments, with values that aren't empty.
     texts: Vec<(&'static str, String)>,
     cover: Option<(&'static str, Vec<u8>)>,
+    /// Where each begins and ends, in milliseconds.
+    chapters: Vec<(u64, u64, String)>,
 }
 
 fn sized(data: &[u8]) -> Vec<u8> {
@@ -22,8 +24,14 @@ pub fn atom(name: &[u8; 4], parts: &[&[u8]]) -> Vec<u8> {
 }
 
 impl Written {
-    pub fn new(t: &Tags) -> Result<Self> {
-        let all = [("TITLE", &t.title), ("ARTIST", &t.artist), ("ALBUM", &t.album), ("DATE", &t.year), ("GENRE", &t.genre), ("COMMENT", &t.comment)];
+    pub fn new(p: &Project) -> Result<Self> {
+        let t = &p.tags;
+        // Players show it as the description of an episode.
+        let comment = if t.comment.trim().is_empty() { &p.notes } else { &t.comment };
+        let (told, ms) = (p.told_chapters(), |frame: u64| frame * 1000 / u64::from(p.rate));
+        let ends = told.iter().skip(1).map(|c| c.at).chain([p.length()]);
+        let chapters = told.iter().zip(ends).map(|(c, end)| (ms(c.at), ms(end), c.title.clone())).collect();
+        let all = [("TITLE", &t.title), ("ARTIST", &t.artist), ("ALBUM", &t.album), ("DATE", &t.year), ("GENRE", &t.genre), ("COMMENT", comment)];
         let texts = all.into_iter().map(|(n, v)| (n, v.trim().replace('\0', ""))).filter(|(_, v)| !v.is_empty()).collect();
         let cover = match &t.cover {
             None => None,
@@ -39,11 +47,11 @@ impl Written {
                 Some((kind, data))
             }
         };
-        Ok(Self { texts, cover })
+        Ok(Self { texts, cover, chapters })
     }
 
     fn empty(&self) -> bool {
-        self.texts.is_empty() && self.cover.is_none()
+        self.texts.is_empty() && self.cover.is_none() && self.chapters.is_empty()
     }
 
     /// The content of a picture block of FLAC.
@@ -61,6 +69,11 @@ impl Written {
     /// `picture` adds the cover, which Ogg keeps in a comment.
     pub fn comments(&self, picture: bool) -> Vec<(String, String)> {
         let mut all: Vec<_> = self.texts.iter().map(|(n, v)| (n.to_string(), v.clone())).collect();
+        for (n, (at, _, title)) in self.chapters.iter().enumerate() {
+            let s = at / 1000;
+            all.push((format!("CHAPTER{n:03}"), format!("{:02}:{:02}:{:02}.{:03}", s / 3600, s / 60 % 60, s % 60, at % 1000)));
+            all.push((format!("CHAPTER{n:03}NAME"), title.clone()));
+        }
         if let Some(p) = self.picture().filter(|_| picture) {
             all.push(("METADATA_BLOCK_PICTURE".into(), base64::engine::general_purpose::STANDARD.encode(p)));
         }
@@ -97,6 +110,18 @@ impl Written {
         if let Some((kind, data)) = &self.cover {
             add("APIC", [b"\0", kind.as_bytes(), &[0, 3, 0], data].concat());
         }
+        // The list counts in one byte.
+        let chapters = &self.chapters[..self.chapters.len().min(255)];
+        if !chapters.is_empty() {
+            let names: String = (0..chapters.len()).map(|n| format!("chp{n}\0")).collect();
+            add("CTOC", [b"toc\0\x03", &[chapters.len() as u8][..], names.as_bytes()].concat());
+        }
+        for (n, (from, to, title)) in chapters.iter().enumerate() {
+            let text = [&[1], &wide(title)[..]].concat();
+            let title = [b"TIT2", &(text.len() as u32).to_be_bytes()[..], &[0, 0], &text].concat();
+            let times = [*from as u32, *to as u32, u32::MAX, u32::MAX].map(u32::to_be_bytes).concat();
+            add("CHAP", [format!("chp{n}\0").as_bytes(), &times, &title].concat());
+        }
         let n = frames.len() as u32;
         let size = [(n >> 21) as u8 & 127, (n >> 14) as u8 & 127, (n >> 7) as u8 & 127, n as u8 & 127];
         [b"ID3\x03\0\0", &size[..], &frames].concat()
@@ -127,6 +152,19 @@ impl Written {
             list.extend(atom(b"covr", &[&data(if *kind == "image/png" { 14 } else { 13 }, picture)]));
         }
         let handler = atom(b"hdlr", &[&[0; 8], b"mdirappl", &[0; 9]]);
-        atom(b"udta", &[&atom(b"meta", &[&[0; 4], &handler, &atom(b"ilst", &[&list])])])
+        let meta = atom(b"meta", &[&[0; 4], &handler, &atom(b"ilst", &[&list])]);
+        let chapters = &self.chapters[..self.chapters.len().min(255)];
+        if chapters.is_empty() {
+            return atom(b"udta", &[&meta]);
+        }
+        let mut names = [&[1, 0, 0, 0, 0, 0, 0, 0], &[chapters.len() as u8][..]].concat();
+        for (at, _, title) in chapters {
+            let mut end = title.len().min(255);
+            while !title.is_char_boundary(end) { end -= 1 }
+            names.extend((at * 10_000).to_be_bytes());
+            names.push(end as u8);
+            names.extend(&title.as_bytes()[..end]);
+        }
+        atom(b"udta", &[&atom(b"chpl", &[&names]), &meta])
     }
 }

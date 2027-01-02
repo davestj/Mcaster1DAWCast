@@ -33,7 +33,8 @@ impl App {
             let past: Vec<f32> = self.mixer.past.get(&id).into_iter().flatten().copied().collect();
             let live = Live { past: &past, seen: self.strip_meters().map_or([0.0; 16], |m| m.seen(id)), id };
             // Other tracks it could listen to.
-            let others: Vec<(u64, String)> = self.project.tracks.iter().filter(|t| t.inserts.iter().all(|i| i.id != id)).map(|t| (t.id, t.name.clone())).collect();
+            let others: Vec<(u64, String)> = self.project.tracks.iter().filter(|t| t.inserts.iter().all(|i| i.id != id)).map(|t| (t.id, t.name.clone()))
+                .chain(self.project.buses.iter().filter(|b| b.inserts.iter().all(|i| i.id != id)).map(|b| (b.id, format!("Everyone on {}", b.name)))).collect();
             let mut key = insert.key.filter(|k| others.iter().any(|o| o.0 == *k));
             let old_key = key;
             let band = &mut self.mixer.band;

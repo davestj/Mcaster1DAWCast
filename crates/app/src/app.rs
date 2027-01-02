@@ -7,19 +7,20 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dawcast_core::{Control, History, MASTER, Piece, PluginFormat, Project};
-use dawcast_engine::{Format as FileFormat, Loudness, Meters, OutputSettings, Player, Rack, Sound, Sounds, Steps, Target, Job, batch, export, launch, measure, prepare};
+use dawcast_engine::{Format as FileFormat, Loudness, Meters, OutputSettings, Player, Rack, Sound, Sounds, Steps, Target, Job, batch, check, export, launch, measure, prepare};
 use dawcast_host::{Found, Remote, Status};
 use eframe::egui::{self, Align, Layout, Panel, RichText, Ui, vec2};
 
 use crate::automate::Automation;
 use crate::batch::Batch;
 use crate::controls::{self, Kind};
-use crate::keep::{self, Keeper, Rescue, Settings};
+use crate::keep::{self, Keeper, Mode, Rescue, Settings};
+use crate::record::Goes;
 use crate::record::Recorder;
 use crate::spectrum::Spectrum;
 use crate::wave::{self, Wave};
 use crate::mixer::{self, Mixer};
-use crate::{Options, brand, timeline};
+use crate::{Options, brand, podcast, timeline};
 
 const LANDR: &str = "aufx:Mstr:LNDR";
 pub const FILES: [&str; 11] = ["wav", "aif", "aiff", "flac", "mp3", "m4a", "aac", "ogg", "oga", "opus", "mp4"];
@@ -29,6 +30,8 @@ enum News {
     Plugins(Vec<Found>),
     Exporting(f32),
     Measured(String),
+    /// Loudness and true peak of the whole mix.
+    Checked(anyhow::Result<(Option<f64>, f64)>),
     Exported(PathBuf, anyhow::Result<Option<Loudness>>),
     /// Files that were made, and what went wrong with the others.
     Batch(usize, Vec<String>),
@@ -95,6 +98,8 @@ pub struct App {
     leave: bool,
     /// The recording of a test has begun.
     recorded: bool,
+    /// Something is typed for a show: the first change is a step of undo, the next ones belong to it.
+    pub typing: Option<egui::Id>,
     pub tray: Option<crate::tray::Tray>,
 }
 
@@ -106,7 +111,8 @@ impl App {
             std::thread::spawn(move || to.send(News::Plugins(dawcast_host::list(None))));
         }
         let test = options.play.is_some() || options.shot.is_some() || options.record.is_some();
-        let mut settings = Settings::load();
+        // Tests of the window begin with normal settings, whatever other tests save.
+        let mut settings = if cfg!(test) { Settings::default() } else { Settings::load() };
         if options.input.is_some() {
             settings.input.clone_from(&options.input);
         }
@@ -160,6 +166,7 @@ impl App {
             leaving: false,
             leave: false,
             recorded: false,
+            typing: None,
             tray: None,
         }
     }
@@ -389,6 +396,26 @@ impl App {
         }
     }
 
+    /// The loudness of the whole mix, without making a file.
+    pub fn check_loudness(&mut self) {
+        self.keep_settings();
+        self.exporting = Some(0.0);
+        self.stop = Arc::default();
+        let (to, p, sounds, stop) = (self.news.0.clone(), self.project.clone(), self.sounds.clone(), self.stop.clone());
+        std::thread::spawn(move || {
+            let done = check(&p, &sounds, |part| to.send(News::Exporting(part)).is_ok() && !stop.load(Relaxed));
+            to.send(News::Checked(done))
+        });
+    }
+
+    pub fn ask_for_export(&mut self) {
+        self.asking = true;
+    }
+
+    pub fn can_export(&self) -> bool {
+        self.exporting.is_none() && self.loading == 0 && self.project.length() > 0
+    }
+
     fn export(&mut self) {
         self.keep_settings();
         let f = self.target.format;
@@ -537,22 +564,7 @@ impl App {
                     self.loading -= 1;
                     let length = s.frames.len() as u64;
                     self.sounds.insert(file.as_path().into(), Arc::new(s));
-                    if !self.project.files().contains(&file) {
-                        self.remember();
-                        let id = self.project.add_file(&file, length, 0);
-                        self.chosen = Some(id);
-                        self.wave = None;
-                        match self.recorder.takes.remove(&file) {
-                            // What was heard before the recording's place is there, but cut off.
-                            Some((first, from)) => {
-                                if let Some(c) = self.project.clip_mut(id) {
-                                    let hidden = (from as i64 - first).clamp(0, length as i64 - 1) as u64;
-                                    (c.offset, c.length, c.start) = (hidden, length - hidden, first.max(from as i64) as u64);
-                                }
-                            }
-                            None => self.fit = true,
-                        }
-                    }
+                    if !self.project.files().contains(&file) { self.put(&file, length) }
                     self.after_history();
                 }
                 News::Loaded(_, Err(e)) => {
@@ -570,6 +582,15 @@ impl App {
                     }
                 }
                 News::Measured(text) => self.say(text),
+                News::Checked(done) => {
+                    self.exporting = None;
+                    match done {
+                        _ if self.stop.load(Relaxed) => self.say("Stopped"),
+                        Ok((Some(l), peak)) => self.say(format!("Your show has {l:.1} LUFS and peaks at {peak:.1} dB. {}", podcast::advice(l, peak))),
+                        Ok((None, _)) => self.complain("It is too quiet or too short to measure its loudness"),
+                        Err(e) => self.complain(format!("It can't be measured: {e:#}")),
+                    }
+                }
                 News::Exporting(part) => self.exporting = Some(part),
                 News::Exported(file, done) => {
                     self.exporting = None;
@@ -635,14 +656,40 @@ impl App {
         self.scripted(ctx);
     }
 
+    /// A file that was read comes into the project: a take where it was recorded, music on its track, others on a new one.
+    pub fn put(&mut self, file: &Path, length: u64) {
+        let goes = self.recorder.takes.remove(file);
+        // All takes of one recording are one step of undo.
+        if goes.is_none() || std::mem::take(&mut self.recorder.fresh) { self.remember() }
+        self.wave = None;
+        let Some(Goes { first, from, track }) = goes else {
+            self.chosen = Some(self.project.add_file(file, length, 0));
+            self.fit = true;
+            return;
+        };
+        // What was heard before the recording's place is there, but cut off.
+        let hidden = (from as i64 - first).clamp(0, length as i64 - 1) as u64;
+        let start = first.max(from as i64) as u64;
+        let there = track.and_then(|t| self.project.add_take(t, file, length, hidden, start));
+        self.chosen = Some(there.unwrap_or_else(|| {
+            let id = self.project.add_file(file, length, 0);
+            if let Some(c) = self.project.clip_mut(id) { (c.offset, c.length, c.start) = (hidden, length - hidden, start) }
+            id
+        }));
+    }
+
     /// Every few seconds, so a crash costs next to nothing.
     fn keep_work(&mut self) {
         if self.kept.elapsed() < Duration::from_secs(3) || self.rescue.is_some() {
             return;
         }
         self.kept = Instant::now();
-        let take = self.recorder.running();
-        let now = (self.project != self.saved || take.is_some()).then(|| Rescue { project: self.project.clone(), file: self.file.clone(), take });
+        // What was done in the window of a plugin is work as well.
+        for i in self.project.inserts_mut() {
+            if let Some(s) = self.rack.get(&i.id).and_then(|r| r.edited()) { i.keep(&s) }
+        }
+        let takes = self.recorder.running();
+        let now = (self.project != self.saved || !takes.is_empty()).then(|| Rescue { project: self.project.clone(), file: self.file.clone(), take: None, takes });
         if let Some(Err(e)) = self.keeper.as_mut().map(|k| k.keep(now)) {
             self.complain(format!("Unsaved work can't be kept safe: {e:#}"));
             self.keeper = None;
@@ -654,8 +701,9 @@ impl App {
         self.rack.clear();
         (self.history, self.place, self.fit) = (History::default(), 0, true);
         (self.project, self.file) = (r.project, r.file);
-        if let Some((file, from)) = r.take.filter(|t| t.0.exists()) {
-            self.recorder.takes.insert(file.clone(), (from as i64, from));
+        self.recorder.fresh = true;
+        for (file, from, track) in r.take.map(|(f, from)| (f, from, None)).into_iter().chain(r.takes).filter(|t| t.0.exists()) {
+            self.recorder.takes.insert(file.clone(), Goes { first: from as i64, from, track });
             self.load(file);
         }
         self.load_missing();
@@ -686,7 +734,7 @@ impl App {
         if let Some((path, r)) = self.rescue.clone() {
             let answer = if self.options.recover { Some(0) } else { ask(
                 "Recover your work?",
-                &format!("Mcaster1DAWCast ended without saving. {}{} can be brought back.", match r.project.tracks.len() { 1 => "1 track".into(), n => format!("{n} tracks") }, if r.take.is_some() { " and a recording" } else { "" }),
+                &format!("Mcaster1DAWCast ended without saving. {}{} can be brought back.", match r.project.tracks.len() { 1 => "1 track".into(), n => format!("{n} tracks") }, if r.take.is_some() || !r.takes.is_empty() { " and a recording" } else { "" }),
                 &[("Recover", "Open the project as it was"), ("Discard", "Forget the unsaved changes. Recordings stay on the disk.")],
             ) };
             if let Some(a) = answer {
@@ -906,7 +954,10 @@ impl App {
                 });
             });
         });
-        Panel::right("master").exact_size(272.0).frame(frame(brand::LIGHT, 14, 12)).show(ui, |ui| self.master(ui));
+        Panel::right("master").exact_size(272.0).frame(frame(brand::LIGHT, 14, 12)).show(ui, |ui| {
+            self.modes(ui);
+            if self.recorder.settings.mode == Mode::Podcaster { podcast::panel(self, ui) } else { self.master(ui) }
+        });
         egui::CentralPanel::default().frame(egui::Frame::new().fill(brand::WHITE)).show(ui, |ui| {
             if self.wave.is_some() { wave::show(self, ui) } else if self.mixer.open { mixer::show(self, ui) } else { timeline::show(self, ui) }
         });

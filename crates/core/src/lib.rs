@@ -4,6 +4,7 @@
 mod automation;
 mod edit;
 mod host;
+mod show;
 
 use std::path::{Path, PathBuf};
 
@@ -13,6 +14,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 pub use automation::*;
 pub use edit::*;
 pub use host::*;
+pub use show::*;
 use serde::{Deserialize, Serialize};
 
 /// Rate of every project for now. All positions are frames at this rate, so edits are exact.
@@ -103,6 +105,12 @@ pub struct Track {
     /// The bus it goes to, or the master.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<u64>,
+    /// What it is for in a show. Such a track stays when it is empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<Role>,
+    /// Inputs of the device that are recorded on it, counted from 0.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -149,7 +157,7 @@ pub struct Insert {
     pub plugin: String,
     pub name: String,
     pub bypass: bool,
-    /// The track it listens to, if it can, such as the voice that makes music step back.
+    /// The track it listens to, if it can, or the bus with all tracks that go to it, such as the voice that makes music step back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<u64>,
     /// All its settings, in base 64; empty for the ones it starts with. Of our own effects, a list of values.
@@ -190,11 +198,17 @@ pub struct Project {
     pub automation: Vec<Lane>,
     #[serde(default)]
     pub tags: Tags,
+    /// In the order of time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chapters: Vec<Chapter>,
+    /// What a listener can read about the episode.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub notes: String,
 }
 
 impl Default for Project {
     fn default() -> Self {
-        Self { version: 1, rate: RATE, next: 1, tracks: Vec::new(), buses: Vec::new(), master_gain: 0.0, master: Vec::new(), automation: Vec::new(), tags: Tags::default() }
+        Self { version: 1, rate: RATE, next: 1, tracks: Vec::new(), buses: Vec::new(), master_gain: 0.0, master: Vec::new(), automation: Vec::new(), tags: Tags::default(), chapters: Vec::new(), notes: String::new() }
     }
 }
 
@@ -210,11 +224,17 @@ impl Project {
 
     /// A new track with this file on it. `length` is in frames of the project.
     pub fn add_file(&mut self, file: &Path, length: u64, start: u64) -> u64 {
-        let (track, clip) = (self.id(), self.id());
+        let track = self.id();
         let name = file.file_stem().map_or_else(|| "Track".into(), |n| n.to_string_lossy().into_owned());
-        let clips = vec![Clip { id: clip, source: file.into(), offset: 0, length, start, fade_in: 0, fade_out: 0, marks: Vec::new() }];
-        self.tracks.push(Track { id: track, name, gain: 0.0, pan: 0.0, mute: false, solo: false, clips, inserts: Vec::new(), sends: Vec::new(), output: None });
-        clip
+        self.tracks.push(Track::new(track, name));
+        let clip = self.new_clip(file, length, start);
+        let id = clip.id;
+        if let Some(t) = self.tracks.last_mut() { t.clips.push(clip) }
+        id
+    }
+
+    fn new_clip(&mut self, file: &Path, length: u64, start: u64) -> Clip {
+        Clip { id: self.id(), source: file.into(), offset: 0, length, start, fade_in: 0, fade_out: 0, marks: Vec::new() }
     }
 
     /// At the end of the chain of a strip. `None` if there is no such strip.
@@ -276,6 +296,7 @@ impl Project {
             t.sends.retain(|s| s.bus != id);
             t.output = t.output.filter(|o| *o != id);
         }
+        self.inserts_mut().filter(|i| i.key == Some(id)).for_each(|i| i.key = None);
         self.tidy();
     }
 
@@ -307,7 +328,7 @@ impl Project {
         for t in &mut self.tracks {
             t.clips.retain(|c| c.id != clip);
         }
-        self.tracks.retain(|t| !t.clips.is_empty());
+        self.tracks.retain(|t| !t.clips.is_empty() || t.role.is_some());
         self.tidy();
     }
 
@@ -323,7 +344,9 @@ impl Project {
         let edited = self.tracks.iter().flat_map(|t| &t.clips).any(|c| !c.source.edits.is_empty());
         // Those before 2.0.7 know plugins on the master only, and none of our own.
         let mixed = !self.buses.is_empty() || self.tracks.iter().any(|t| !t.inserts.is_empty()) || self.master.iter().any(|i| i.format == PluginFormat::Mc1);
-        let p = Self { version: if !self.automation.is_empty() { 4 } else if mixed { 3 } else if edited { 2 } else { 1 }, ..self.clone() };
+        // Those before 2.0.12 would lose chapters and empty tracks.
+        let show = !self.chapters.is_empty() || !self.notes.is_empty() || self.tracks.iter().any(|t| t.role.is_some());
+        let p = Self { version: if show { 5 } else if !self.automation.is_empty() { 4 } else if mixed { 3 } else if edited { 2 } else { 1 }, ..self.clone() };
         std::fs::write(&part, serde_json::to_vec_pretty(&p)?).with_context(|| format!("{} can't be written", file.display()))?;
         std::fs::rename(&part, file)?;
         Ok(())
@@ -332,7 +355,7 @@ impl Project {
     pub fn load(file: &Path) -> Result<Self> {
         let text = std::fs::read(file).with_context(|| format!("{} can't be read", file.display()))?;
         let mut p: Self = serde_json::from_slice(&text).context("this isn't a project of Mcaster1DAWCast 2")?;
-        ensure!((1..=4).contains(&p.version) && p.rate == RATE, "this project needs a newer version");
+        ensure!((1..=5).contains(&p.version) && p.rate == RATE, "this project needs a newer version");
         p.version = 1;
         Ok(p)
     }

@@ -201,11 +201,13 @@ impl Desk {
                     let steps = if moving().next().is_some() { STEP * 2 } else { sound.len().max(1) };
                     let mut now = values.clone();
                     let listens = i.key.filter(|_| about.keyed.is_some());
-                    let key = listens.and_then(|k| p.tracks.iter().find(|t| t.id == k)).filter(|t| p.heard(t)).map(|t| {
+                    let key = listens.map(|k| {
                         let mut key = vec![0.0; sound.len()];
                         // The effect may be behind others, so it works on sound from a little earlier.
                         let early = (-here).clamp(0, sound.len() as i64 / 2) as usize;
-                        clips(t, sounds, here.max(0) as u64, &mut key[early * 2..]);
+                        for t in p.tracks.iter().filter(|t| (t.id == k || t.output == Some(k)) && p.heard(t)) {
+                            clips(t, sounds, here.max(0) as u64, &mut key[early * 2..]);
+                        }
                         key
                     });
                     let key = key.as_deref().unwrap_or_default();

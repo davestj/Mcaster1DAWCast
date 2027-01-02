@@ -76,6 +76,16 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         app.seek(frame(p.x), !r.dragged() || r.drag_stopped());
     }
     marks(&ui.painter().with_clip_rect(lanes), ruler, left, zoom, scroll);
+    for (n, c) in app.project.chapters.clone().into_iter().enumerate() {
+        let at = x(c.at);
+        let flag = Rect::from_min_size(pos2(at, ruler.bottom() - 9.0), vec2(8.0, 8.0));
+        if !lanes.contains_rect(flag) { continue }
+        ui.painter().rect_filled(flag, 1.0, brand::CYAN);
+        ui.painter().vline(at, ruler.bottom() - 11.0..=ruler.bottom(), Stroke::new(1.5, brand::WHITE));
+        let r = ui.interact(flag, ui.scope_id().with(("chapter", n)), Sense::click()).on_hover_text(format!("Chapter: {}", c.title));
+        brand::name(ui, &r, &format!("Flag of chapter {}", n + 1));
+        if r.clicked() { app.seek(c.at, true) }
+    }
     let corner = Rect::from_min_size(area.min, vec2(HEADER, RULER)).shrink2(vec2(12.0, 3.0));
     let mut top = ui.new_child(egui::UiBuilder::new().max_rect(corner));
     app.write_button(&mut top, corner.size());
@@ -190,6 +200,16 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 painter.with_clip_rect(seen.shrink(4.0).intersect(painter.clip_rect())).text(seen.min + vec2(18.0, 4.0), Align2::LEFT_TOP, &name, FontId::proportional(11.5), brand::TEXT);
             }
             let (id, name) = (app.project.tracks[i].id, app.project.tracks[i].name.clone());
+            if app.recorder.records_on(id) {
+                recording(app, &painter, lane.shrink2(vec2(0.0, 5.0)), &x);
+            } else if app.project.tracks[i].clips.is_empty() {
+                let text = match (app.project.tracks[i].talks(), app.project.tracks[i].inputs.is_empty()) {
+                    (true, false) => "Press Record to begin",
+                    (true, true) => "Choose a microphone on the right",
+                    _ => "Add music on the right",
+                };
+                painter.text(pos2(lane.left() + 24.0, lane.center().y), Align2::LEFT_CENTER, text, FontId::proportional(13.0), brand::MUTED);
+            }
             line(app, ui, id, &name, body.width(), &Time { x: &x, frame: &frame });
         }
         let time = Time { x: &x, frame: &frame };
@@ -203,14 +223,12 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             title(app, ui, id, &name, head.shrink2(vec2(12.0, 4.0)));
             line(app, ui, id, &name, body.width(), &time);
         }
-        if let Some(from) = app.recording_from() {
+        if app.recording_from().is_some() && !app.project.tracks.iter().any(|t| app.recorder.records_on(t.id)) {
             let (row, _) = ui.allocate_exact_size(vec2(body.width(), TRACK), Sense::hover());
             ui.painter().rect_filled(Rect::from_min_size(row.min, vec2(HEADER, TRACK)), 0.0, brand::WHITE);
             ui.painter().text(row.min + vec2(14.0, 12.0), Align2::LEFT_TOP, "Recording", FontId::proportional(14.0), brand::RED);
             let lane = Rect::from_min_max(row.min + vec2(HEADER, 5.0), row.max - vec2(0.0, 5.0));
-            let block = Rect::from_min_max(pos2(x(from), lane.top()), pos2(x(app.playhead()), lane.bottom()));
-            let painter = ui.painter().with_clip_rect(lane.intersect(ui.clip_rect()));
-            painter.rect(block, 6.0, brand::ACCENT_BG, Stroke::new(2.0, brand::RED), StrokeKind::Inside);
+            recording(app, &ui.painter().with_clip_rect(lane.intersect(ui.clip_rect())), lane, &x);
         } else if app.project.tracks.is_empty() {
             ui.add_space(80.0);
             ui.vertical_centered(|ui| {
@@ -227,6 +245,13 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         let p = ui.ctx().layer_painter(ui.layer_id()).with_clip_rect(lanes);
         playhead(&p, head, area.y_range(), ruler.bottom());
     }
+}
+
+/// What is being recorded, from where it began.
+fn recording(app: &App, painter: &egui::Painter, lane: Rect, x: &dyn Fn(u64) -> f32) {
+    let Some(from) = app.recording_from() else { return };
+    let block = Rect::from_min_max(pos2(x(from), lane.top()), pos2(x(app.playhead()), lane.bottom()));
+    painter.rect(block, 6.0, brand::ACCENT_BG, Stroke::new(2.0, brand::RED), StrokeKind::Inside);
 }
 
 fn outline(app: &App, painter: &egui::Painter, c: &dawcast_core::Clip, rect: Rect, seen: Rect, heard: bool) {
@@ -350,5 +375,6 @@ pub fn keys(app: &mut App, ctx: &egui::Context) {
     if pressed(M::NONE, Key::E) { app.edit_chosen() }
     if pressed(M::NONE, Key::S) { app.split() }
     if pressed(M::NONE, Key::F) { app.fit = true }
+    if pressed(M::NONE, Key::C) { app.chapter_here() }
     if pressed(M::NONE, Key::Delete) || pressed(M::NONE, Key::Backspace) { app.remove() }
 }

@@ -71,6 +71,15 @@ pub struct Settings {
     /// Inputs of the device that are recorded, counted from 0.
     pub channels: Vec<usize>,
     pub output: Option<String>,
+    pub mode: Mode,
+}
+
+/// What the panel on the right is for. Never changes the project.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Mode {
+    #[default]
+    Pro,
+    Podcaster,
 }
 
 impl Settings {
@@ -89,9 +98,24 @@ impl Settings {
 
 /// Where a new recording goes: with the others, in a folder for each project that has a name.
 pub fn new_take(project: Option<&Path>) -> PathBuf {
+    new_takes(project, &["Recording".into()]).pop().unwrap_or_default()
+}
+
+/// Files for everyone who is recorded at once, all with the same number.
+pub fn new_takes(project: Option<&Path>, names: &[String]) -> Vec<PathBuf> {
     let all = base().join("Recordings");
     let folder = project.and_then(Path::file_stem).map_or(all.clone(), |name| all.join(name));
-    (1..).map(|n| folder.join(format!("Recording {n}.wav"))).find(|f| !f.exists()).unwrap_or_default()
+    let mut clean: Vec<String> = Vec::new();
+    for name in names {
+        // What no system allows in the name of a file, and what would hide it.
+        let name: String = name.chars().map(|c| if c.is_control() || r#"/\:*?"<>|"#.contains(c) { '-' } else { c }).collect();
+        let name = name.trim().trim_start_matches('.').to_string();
+        let name = if name.is_empty() { "Recording".into() } else { name };
+        let same = |n: &String| clean.iter().any(|c| c.to_lowercase() == n.to_lowercase());
+        let free = if same(&name) { (2..).map(|n| format!("{name} ({n})")).find(|n| !same(n)).unwrap_or_default() } else { name };
+        clean.push(free);
+    }
+    (1..).map(|n| clean.iter().map(|c| folder.join(format!("{c} {n}.wav"))).collect::<Vec<_>>()).find(|all| all.iter().all(|f| !f.exists())).unwrap_or_default()
 }
 
 /// An unsaved project.
@@ -100,7 +124,12 @@ pub struct Rescue {
     pub project: Project,
     pub file: Option<PathBuf>,
     /// The recording that was running, and where it began.
+    /// As versions before 2.0.12 wrote it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub take: Option<(PathBuf, u64)>,
+    /// The files of a recording, where it began, and the track of each.
+    #[serde(default)]
+    pub takes: Vec<(PathBuf, u64, Option<u64>)>,
 }
 
 /// Belongs to this run as long as it is locked. The system lets go of the lock after a crash as well.
@@ -164,7 +193,7 @@ mod tests {
 
     #[test]
     fn settings_come_back_as_toml() {
-        let s = Settings { input: Some("Mic \"one\"".into()), channels: vec![0, 3], output: None };
+        let s = Settings { input: Some("Mic \"one\"".into()), channels: vec![0, 3], output: None, mode: Mode::Podcaster };
         s.save().unwrap();
         assert!(std::fs::read_to_string(base().join("Settings/settings.toml")).unwrap().contains("channels"));
         assert_eq!(Settings::load(), s);
@@ -178,6 +207,18 @@ mod tests {
         std::fs::write(&first, b"").unwrap();
         assert_eq!(new_take(Some(Path::new("/elsewhere/My Show.dawcast"))), base().join("Recordings/My Show/Recording 2.wav"));
         assert!(new_take(None).starts_with(base().join("Recordings")));
+    }
+
+    #[test]
+    fn everyone_gets_a_file_with_the_same_number() {
+        let names = ["Host".into(), "A/B: \"x\"".into(), "host".into(), "..".into()];
+        let show = Some(Path::new("/elsewhere/Talk.dawcast"));
+        let names_of = |all: Vec<PathBuf>| all.iter().map(|f| f.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>();
+        let first = new_takes(show, &names);
+        std::fs::create_dir_all(first[1].parent().unwrap()).unwrap();
+        std::fs::write(&first[1], b"").unwrap();
+        assert_eq!(names_of(first), ["Host 1.wav", "A-B- -x- 1.wav", "host (2) 1.wav", "Recording 1.wav"]);
+        assert_eq!(names_of(new_takes(show, &names))[0], "Host 2.wav");
     }
 
     #[test]

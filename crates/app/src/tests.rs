@@ -410,9 +410,19 @@ fn nothing_overlaps() {
     h.state_mut().project.put_point(Control::Volume(track), 50_000, -6.0);
     h.state_mut().project.put_point(Control::Volume(track), 250_000, 0.0);
     for c in [Control::Volume(track), Control::Pan(bus), Control::Volume(MASTER)] { h.state_mut().show_line(c) }
-    for (size, asking, wave, mixer) in [(SCREEN, false, false, false), (small, false, false, false), (SCREEN, false, false, true), (small, false, false, true), (small, false, true, false), (SCREEN, false, true, false), (SCREEN, true, false, false)] {
+    let usual = h.state().project.clone();
+    for (size, asking, wave, mixer, show) in [(SCREEN, false, false, false, true), (small, false, false, false, true), (small, false, false, true, true), (SCREEN, false, false, false, false), (small, false, false, false, false), (SCREEN, false, false, true, false), (small, false, false, true, false), (small, false, true, false, false), (SCREEN, false, true, false, false), (SCREEN, true, false, false, false)] {
         h.set_size(size);
         h.state_mut().mixer.open = mixer;
+        if show {
+            let lanes = Project::default();
+            h.state_mut().project = lanes;
+            h.state_mut().begin_show();
+            h.state_mut().project.chapters = vec![dawcast_core::Chapter { at: 48_000, title: "One".into() }];
+        } else {
+            h.state_mut().recorder.settings.mode = crate::keep::Mode::Pro;
+            h.state_mut().project = usual.clone();
+        }
         match (wave, h.state().wave.is_some()) {
             (true, false) => h.state_mut().edit_chosen(),
             (false, true) => h.state_mut().close_wave(),
@@ -747,4 +757,124 @@ fn plugins_are_found_by_type_and_maker() {
     h.get_by_label("MC1 dbx 520 De-Esser").click();
     h.run_steps(4);
     assert_eq!(h.state().project.tracks[0].inserts[0].plugin, "mc1.dynamics.520");
+}
+
+/// Host, guest and music appear with their effects, and everything can be reached with the pointer.
+#[test]
+fn a_show_begins_with_one_click() {
+    let mut h = window();
+    click_on(&mut h, "Podcaster mode");
+    click_on(&mut h, "New show");
+    let p = h.state().project.clone();
+    assert_eq!(p.tracks.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["one", "two", "Host", "Guest", "Music"]);
+    let bus = p.buses[0].id;
+    assert!(p.tracks[2].output == Some(bus) && p.tracks[3].output == Some(bus) && p.tracks[4].output.is_none());
+    assert_eq!(p.tracks[4].inserts[0].key, Some(bus), "music listens to everyone who talks");
+    assert!(p.inserts().count() >= 9 && p.inserts().all(|i| mc1::find(&i.plugin).is_some()), "every effect exists");
+    assert_eq!((h.state().target.format, h.state().target.loudness), (dawcast_engine::Format::Mp3, Some(-16.0)));
+    click_on(&mut h, "Remote guest");
+    assert_eq!(h.state().project.tracks.last().unwrap().name, "Guest 2");
+    click_on(&mut h, "Remove Guest 2");
+    assert_eq!(h.state().project.tracks.len(), 5);
+    for _ in 0..3 { press(&mut h, Modifiers::COMMAND, Key::Z) }
+    assert_eq!((h.state().project.tracks.len(), h.state().project.buses.len()), (2, 0), "the show is one step of undo");
+    click_on(&mut h, "Pro mode");
+    assert!(h.query_by_role_and_label(Role::Slider, "Master volume").is_some());
+}
+
+#[test]
+fn chapters_and_notes_are_typed() {
+    let mut h = window();
+    h.state_mut().begin_show();
+    h.run_steps(2);
+    press(&mut h, Modifiers::NONE, Key::C);
+    h.state_mut().seek(LENGTH / 2, true);
+    h.run_steps(2);
+    click_on(&mut h, "Add chapter here");
+    assert_eq!(h.state().project.chapters.iter().map(|c| c.at).collect::<Vec<_>>(), [0, LENGTH / 2]);
+    click_on(&mut h, "Title of chapter 2");
+    for letter in ["T", "a", "l", "k"] {
+        h.event(Event::Text(letter.into()));
+        h.run_steps(1);
+    }
+    assert_eq!(h.state().project.chapters[1].title, "Talk");
+    click_on(&mut h, "Notes for listeners");
+    h.event(Event::Text("About us".into()));
+    h.run_steps(2);
+    assert_eq!(h.state().project.told_notes(), "About us\n\n0:00 Chapter 1\n0:05 Talk");
+    // The letters are one step, not four.
+    h.state_mut().undo();
+    h.state_mut().undo();
+    assert_eq!((h.state().project.chapters[1].title.as_str(), h.state().project.notes.as_str()), ("", ""));
+    h.state_mut().redo();
+    h.run_steps(2);
+    click_on(&mut h, "Go to chapter 1");
+    assert_eq!(h.state().playhead(), 0);
+    click_on(&mut h, "Remove chapter 2");
+    assert_eq!(h.state().project.chapters.len(), 1);
+}
+
+/// Takes of one recording go to everyone's own track, and one undo takes all of them back.
+#[test]
+fn everyone_is_recorded_on_their_track() {
+    let mut h = window();
+    h.state_mut().begin_show();
+    let ids: Vec<u64> = h.state().project.tracks.iter().filter(|t| t.talks()).map(|t| t.id).collect();
+    let files = ["host.wav", "guest.wav"].map(PathBuf::from);
+    let app = h.state_mut();
+    app.recorder.fresh = true;
+    for (f, id) in files.iter().zip(&ids) {
+        app.sounds.insert(f.as_path().into(), Arc::new(Sound::new(vec![[0.1; 2]; 96_000])));
+        app.recorder.takes.insert(f.clone(), crate::record::Goes { first: 47_000, from: 48_000, track: Some(*id) });
+        app.put(f, 96_000);
+    }
+    for id in &ids {
+        let c = &app.project.tracks.iter().find(|t| t.id == *id).unwrap().clips;
+        assert_eq!((c.len(), c[0].start, c[0].offset, c[0].end()), (1, 48_000, 1_000, 143_000));
+    }
+    h.run_steps(2);
+    h.state_mut().undo();
+    assert!(h.state().project.tracks.iter().filter(|t| t.talks()).all(|t| t.clips.is_empty()));
+    let all: Vec<_> = h.state_mut().project.tracks.iter_mut().collect();
+    all.into_iter().for_each(|t| t.inputs.clear());
+    h.state_mut().record();
+    assert!(!h.state().recorder.busy(), "nobody has a microphone");
+}
+
+/// Everyone talks in bursts, the guest much quieter. Behind their effects both are equally loud, and nothing clips.
+#[test]
+fn a_show_evens_out_its_voices() {
+    let mut h = window();
+    let app = h.state_mut();
+    app.project = Project::default();
+    app.begin_show();
+    let mut seed = 1u32;
+    let mut voice = |loud: f32| -> Vec<[f32; 2]> {
+        (0..30 * 48_000).map(|i| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let t = i as f32 / 48_000.0;
+            let tone: f32 = (1..12).map(|n| (t * 140.0 * n as f32 * std::f32::consts::TAU).sin() / n as f32).sum();
+            let word = (t * 3.0 * std::f32::consts::TAU).sin().max(0.0);
+            [(tone * 0.5 + (seed as f32 / u32::MAX as f32 - 0.5) * 0.2) * word * loud; 2]
+        }).collect()
+    };
+    let ids: Vec<u64> = app.project.tracks.iter().filter(|t| t.talks()).map(|t| t.id).collect();
+    for (id, name, loud) in [(ids[0], "host", 0.25), (ids[1], "guest", 0.07)] {
+        app.sounds.insert(PathBuf::from(name).as_path().into(), Arc::new(Sound::new(voice(loud))));
+        app.project.add_take(id, &PathBuf::from(name), 30 * 48_000, 0, 0);
+    }
+    let of = |solo: usize| {
+        let mut p = app.project.clone();
+        p.tracks[solo].solo = true;
+        let mut out = vec![0.0; 30 * 48_000 * 2];
+        dawcast_engine::mix(&p, &app.sounds, 0, &mut out).unwrap();
+        // The effects need some seconds to get used to a voice.
+        dawcast_engine::measure(&out.as_chunks::<2>().0[15 * 48_000..]).unwrap()
+    };
+    let ((host, a), (guest, b)) = (of(0), of(1));
+    let (host, guest) = (host.unwrap(), guest.unwrap());
+    println!("host {host:.1} LUFS {a:.1} dB, guest {guest:.1} LUFS {b:.1} dB");
+    assert!((host - guest).abs() < 2.0, "host {host:.1}, guest {guest:.1}");
+    // Half of it is pauses, so the whole is below the -18 that the words have.
+    assert!((-23.0..-16.0).contains(&host) && a < -0.9 && b < -0.9, "host {host:.1}, peaks {a:.1} and {b:.1}");
 }

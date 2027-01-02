@@ -52,6 +52,16 @@ fn render(p: &Project, sounds: &Sounds, mut progress: impl FnMut(f32) -> bool, m
     Ok(())
 }
 
+/// Loudness in LUFS and true peak in decibels of the finished mix, as `measure` gives them.
+pub fn check(p: &Project, sounds: &Sounds, progress: impl FnMut(f32) -> bool) -> Result<(Option<f64>, f64)> {
+    let mut all = Vec::new();
+    render(p, sounds, progress, |s| {
+        all.extend(s.as_chunks::<2>().0);
+        Ok(())
+    })?;
+    measure(&all)
+}
+
 /// The finished mix as a file. `progress` gets parts of 1 and stops it with `false`.
 pub fn export(p: &Project, sounds: &Sounds, file: &Path, target: &Target, mut progress: impl FnMut(f32) -> bool) -> Result<Option<Loudness>> {
     let length = p.length();
@@ -72,7 +82,7 @@ pub fn export(p: &Project, sounds: &Sounds, file: &Path, target: &Target, mut pr
     let part = file.with_added_extension("part");
     let result = (|| {
         let frames = (length * u64::from(target.rate)).div_ceil(u64::from(p.rate));
-        let mut out = Output::new(std::fs::File::create(&part)?, target, &p.tags, frames)?;
+        let mut out = Output::new(std::fs::File::create(&part)?, target, p, frames)?;
         let mut change = Resampler::new(p.rate, target.rate, 2);
         let (mut left, mut louder, mut other) = (frames as usize * 2, Vec::new(), Vec::new());
         let progress = |part: f32| progress(if loudness.is_some() { 0.5 + part * 0.5 } else { part });
