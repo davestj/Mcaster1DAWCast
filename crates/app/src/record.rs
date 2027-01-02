@@ -72,6 +72,7 @@ impl App {
             return self.stop();
         }
         self.stop();
+        self.wave = None;
         self.recorder.arm();
         self.recorder.state = State::Waiting;
     }

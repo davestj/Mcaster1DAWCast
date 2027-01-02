@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The project: tracks, clips, plugins, and undo. No sound, no window.
 
+mod edit;
 mod host;
 
 use std::path::{Path, PathBuf};
@@ -8,6 +9,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, ensure};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
+pub use edit::*;
 pub use host::*;
 use serde::{Deserialize, Serialize};
 
@@ -18,8 +20,10 @@ pub const RATE: u32 = 48_000;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Clip {
     pub id: u64,
-    pub file: PathBuf,
-    /// First frame of the file that is heard.
+    /// The file, and what the wave editor did to it.
+    #[serde(flatten)]
+    pub source: Source,
+    /// First frame of the sound that is heard.
     pub offset: u64,
     pub length: u64,
     pub start: u64,
@@ -40,7 +44,7 @@ impl Clip {
         part(at, self.fade_in) * part(self.length.saturating_sub(at), self.fade_out)
     }
 
-    fn fit_fades(&mut self) {
+    pub(crate) fn fit_fades(&mut self) {
         self.fade_in = self.fade_in.min(self.length);
         self.fade_out = self.fade_out.min(self.length - self.fade_in);
     }
@@ -158,7 +162,7 @@ impl Project {
     pub fn add_file(&mut self, file: &Path, length: u64, start: u64) -> u64 {
         let (track, clip) = (self.id(), self.id());
         let name = file.file_stem().map_or_else(|| "Track".into(), |n| n.to_string_lossy().into_owned());
-        let clips = vec![Clip { id: clip, file: file.to_owned(), offset: 0, length, start, fade_in: 0, fade_out: 0 }];
+        let clips = vec![Clip { id: clip, source: file.into(), offset: 0, length, start, fade_in: 0, fade_out: 0 }];
         self.tracks.push(Track { id: track, name, gain: 0.0, pan: 0.0, mute: false, solo: false, clips });
         clip
     }
@@ -180,7 +184,7 @@ impl Project {
             let Some(i) = t.clips.iter().position(|c| c.id == clip && c.start < at && at < c.end()) else { continue };
             let left = &mut t.clips[i];
             let cut = at - left.start;
-            let right = Clip { id, offset: left.offset + cut, length: left.length - cut, start: at, file: left.file.clone(), fade_in: 0, fade_out: left.fade_out };
+            let right = Clip { id, offset: left.offset + cut, length: left.length - cut, start: at, source: left.source.clone(), fade_in: 0, fade_out: left.fade_out };
             left.length = cut;
             left.fade_out = 0;
             left.fit_fades();
@@ -208,15 +212,19 @@ impl Project {
     /// Written beside the file first, so a crash can't leave half a project.
     pub fn save(&self, file: &Path) -> Result<()> {
         let part = file.with_extension("dawcast-part");
-        std::fs::write(&part, serde_json::to_vec_pretty(self)?).with_context(|| format!("{} can't be written", file.display()))?;
+        // Programs before 2.0.5 don't know about edits, and would play something else.
+        let edited = self.tracks.iter().flat_map(|t| &t.clips).any(|c| !c.source.edits.is_empty());
+        let p = Self { version: if edited { 2 } else { 1 }, ..self.clone() };
+        std::fs::write(&part, serde_json::to_vec_pretty(&p)?).with_context(|| format!("{} can't be written", file.display()))?;
         std::fs::rename(&part, file)?;
         Ok(())
     }
 
     pub fn load(file: &Path) -> Result<Self> {
         let text = std::fs::read(file).with_context(|| format!("{} can't be read", file.display()))?;
-        let p: Self = serde_json::from_slice(&text).context("this isn't a project of Mcaster1DAWCast 2")?;
-        ensure!(p.version == 1 && p.rate == RATE, "this project needs a newer version");
+        let mut p: Self = serde_json::from_slice(&text).context("this isn't a project of Mcaster1DAWCast 2")?;
+        ensure!((1..=2).contains(&p.version) && p.rate == RATE, "this project needs a newer version");
+        p.version = 1;
         Ok(p)
     }
 }
@@ -277,7 +285,7 @@ mod tests {
 
     #[test]
     fn trimming_keeps_the_sound_in_place() {
-        let mut c = Clip { id: 1, file: "a".into(), offset: 100, length: 5_000, start: 1_000, fade_in: 0, fade_out: 0 };
+        let mut c = Clip { id: 1, source: Path::new("a").into(), offset: 100, length: 5_000, start: 1_000, fade_in: 0, fade_out: 0 };
         c.trim_start(2_000);
         assert_eq!((c.start, c.offset, c.length), (2_000, 1_100, 4_000));
         c.trim_start(0);
@@ -295,7 +303,7 @@ mod tests {
 
     #[test]
     fn crossing_fades_stay_equally_loud() {
-        let clip = |fade_in, fade_out| Clip { id: 1, file: "a".into(), offset: 0, length: 1_000, start: 0, fade_in, fade_out };
+        let clip = |fade_in, fade_out| Clip { id: 1, source: Path::new("a").into(), offset: 0, length: 1_000, start: 0, fade_in, fade_out };
         let (a, b) = (clip(0, 1_000), clip(1_000, 0));
         for at in [0, 100, 500, 999] {
             let power = a.volume(at).powi(2) + b.volume(at).powi(2);

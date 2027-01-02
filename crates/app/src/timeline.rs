@@ -5,7 +5,7 @@ use dawcast_engine::PEAK;
 use eframe::egui::{self, Align2, FontId, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
 use crate::app::App;
-use crate::{brand, controls};
+use crate::{brand, controls, wave};
 
 const HEADER: f32 = 232.0;
 const RULER: f32 = 28.0;
@@ -22,6 +22,26 @@ fn time(s: f64, step: f64) -> String {
     let minutes = (s / 60.0).floor();
     let rest = s - minutes * 60.0;
     if step < 1.0 { format!("{minutes:.0}:{rest:05.2}") } else { format!("{minutes:.0}:{rest:02.0}") }
+}
+
+/// Times on a ruler, with lines below them.
+pub fn marks(painter: &egui::Painter, ruler: Rect, left: f32, zoom: f32, scroll: f64) {
+    let step = step(zoom);
+    let mut n = (scroll / step).floor();
+    while ((n * step - scroll) * f64::from(zoom)) < f64::from(ruler.width()) {
+        let at = left + ((n * step - scroll) * f64::from(zoom)) as f32;
+        painter.text(pos2(at + 9.0, ruler.center().y), Align2::LEFT_CENTER, time(n * step, step), FontId::monospace(11.5), brand::ON_NAVY);
+        painter.vline(at, ruler.y_range(), Stroke::new(1.0, brand::CORP_BLUE));
+        painter.vline(at, ruler.bottom()..=painter.clip_rect().bottom(), Stroke::new(1.0, brand::ACCENT_BG));
+        n += 1.0;
+    }
+}
+
+/// Navy around gold, so it can be seen on white as well.
+pub fn playhead(p: &egui::Painter, head: f32, y: egui::Rangef, top: f32) {
+    p.vline(head, y, Stroke::new(4.0, brand::NAVY));
+    p.vline(head, y, Stroke::new(2.0, brand::GOLD));
+    p.add(egui::Shape::convex_polygon(vec![pos2(head - 7.0, top - 12.0), pos2(head + 7.0, top - 12.0), pos2(head, top)], brand::GOLD, Stroke::NONE));
 }
 
 pub fn show(app: &mut App, ui: &mut Ui) {
@@ -53,19 +73,11 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     if let Some(p) = r.interact_pointer_pos().filter(|_| r.clicked() || r.drag_stopped() || r.dragged()) {
         app.seek(frame(p.x), !r.dragged() || r.drag_stopped());
     }
-    let marks = ui.painter().with_clip_rect(lanes);
-    let step = step(zoom);
-    let mut n = (scroll / step).floor();
-    while ((n * step - scroll) * f64::from(zoom)) < f64::from(lanes.width()) {
-        let at = left + ((n * step - scroll) * f64::from(zoom)) as f32;
-        marks.text(pos2(at + 9.0, ruler.center().y), Align2::LEFT_CENTER, time(n * step, step), FontId::monospace(11.5), brand::ON_NAVY);
-        marks.vline(at, ruler.y_range(), Stroke::new(1.0, brand::CORP_BLUE));
-        marks.vline(at, ruler.bottom()..=area.bottom(), Stroke::new(1.0, brand::ACCENT_BG));
-        n += 1.0;
-    }
+    marks(&ui.painter().with_clip_rect(lanes), ruler, left, zoom, scroll);
 
     let body = Rect::from_min_max(pos2(area.left(), ruler.bottom()), area.max);
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(body));
+    let mut open = None;
     egui::ScrollArea::vertical().auto_shrink(false).show(&mut ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         for i in 0..app.project.tracks.len() {
@@ -83,10 +95,13 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 }
                 let chosen = app.chosen == Some(c.id);
                 let r = ui.interact(seen, ui.scope_id().with(c.id), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::Grab);
-                let name = c.file.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                let name = c.source.name();
                 brand::name(ui, &r, &format!("Clip {name}"));
                 if r.clicked() || r.drag_started() {
                     app.chosen = Some(c.id);
+                }
+                if r.double_clicked() {
+                    open = Some(c.id);
                 }
                 if r.clicked() && let Some(p) = r.interact_pointer_pos() {
                     app.seek(frame(p.x), true);
@@ -117,7 +132,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                         app.chosen = Some(c.id);
                     }
                     if let Some(p) = g.interact_pointer_pos().filter(|_| g.dragged()) {
-                        let (to, all) = (frame(p.x), app.sounds.get(&c.file).map(|s| s.frames.len() as u64));
+                        let (to, all) = (frame(p.x), app.sounds.get(&c.source).map(|s| s.frames.len() as u64));
                         if let (Some(c), Some(all)) = (app.project.clip_mut(c.id), all) {
                             match i {
                                 0 => c.trim_start(to),
@@ -141,7 +156,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     app.changed();
                 }
                 painter.rect_filled(rect, 6.0, if chosen { brand::WHITE } else { brand::ACCENT_BG });
-                wave(app, &painter, &c, rect, seen, heard);
+                outline(app, &painter, &c, rect, seen, heard);
                 // Outside the fades it is as loud as it was.
                 let bend = |from: f32, to: f32, flip: bool| -> Vec<Pos2> {
                     (0..=20).map(|i| {
@@ -181,19 +196,18 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             });
         }
     });
+    if let Some(c) = open {
+        return app.open_wave(c);
+    }
     let head = x(app.playhead());
     if lanes.x_range().contains(head) {
         let p = ui.ctx().layer_painter(ui.layer_id()).with_clip_rect(lanes);
-        // Navy around gold, so it can be seen on white as well.
-        p.vline(head, area.y_range(), Stroke::new(4.0, brand::NAVY));
-        p.vline(head, area.y_range(), Stroke::new(2.0, brand::GOLD));
-        let top = ruler.bottom();
-        p.add(egui::Shape::convex_polygon(vec![pos2(head - 7.0, top - 12.0), pos2(head + 7.0, top - 12.0), pos2(head, top)], brand::GOLD, Stroke::NONE));
+        playhead(&p, head, area.y_range(), ruler.bottom());
     }
 }
 
-fn wave(app: &App, painter: &egui::Painter, c: &dawcast_core::Clip, rect: Rect, seen: Rect, heard: bool) {
-    let Some(sound) = app.sounds.get(&c.file) else {
+fn outline(app: &App, painter: &egui::Painter, c: &dawcast_core::Clip, rect: Rect, seen: Rect, heard: bool) {
+    let Some(sound) = app.sounds.get(&c.source) else {
         painter.text(seen.center(), Align2::CENTER_CENTER, "The file is missing", FontId::proportional(12.0), brand::RED);
         return;
     };
@@ -220,7 +234,7 @@ fn wave(app: &App, painter: &egui::Painter, c: &dawcast_core::Clip, rect: Rect, 
         let (a, b) = (at(x).max(0.0) as usize, at(x + pixel).max(0.0) as usize);
         let span = |all: [f32; 2], s: &[f32; 2]| [all[0].min(s[0]), all[1].max(s[1])];
         let [low, high] = if b - a > PEAK {
-            sound.peaks.get(a / PEAK..(b / PEAK + 1).min(sound.peaks.len())).unwrap_or_default().iter().fold([0.0; 2], span)
+            sound.peaks.get(a / PEAK..(b / PEAK + 1).min(sound.peaks.len())).unwrap_or_default().iter().flatten().fold([0.0; 2], span)
         } else {
             sound.frames.get(a..(b + 1).min(sound.frames.len())).unwrap_or_default().iter().fold([0.0; 2], |all, f| span(all, &[f[0].min(f[1]), f[0].max(f[1])]))
         };
@@ -282,6 +296,10 @@ pub fn keys(app: &mut App, ctx: &egui::Context) {
     if pressed(M::NONE, Key::Space) { app.toggle() }
     if pressed(M::NONE, Key::Home) { app.seek(0, true) }
     if pressed(M::NONE, Key::R) { app.record() }
+    if app.wave.is_some() {
+        return wave::keys(app, ctx);
+    }
+    if pressed(M::NONE, Key::E) { app.edit_chosen() }
     if pressed(M::NONE, Key::S) { app.split() }
     if pressed(M::NONE, Key::F) { app.fit = true }
     if pressed(M::NONE, Key::Delete) || pressed(M::NONE, Key::Backspace) { app.remove() }

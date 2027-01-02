@@ -6,14 +6,15 @@ use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use dawcast_core::{History, Project};
-use dawcast_engine::{Format as FileFormat, Loudness, OutputSettings, Player, Rack, Sound, Sounds, Target, export, launch};
+use dawcast_core::{History, Piece, Project};
+use dawcast_engine::{Format as FileFormat, Loudness, OutputSettings, Player, Rack, Sound, Sounds, Target, export, launch, prepare};
 use dawcast_host::{Format, Found, Status};
 use eframe::egui::{self, Align, Layout, Panel, RichText, Ui, vec2};
 
 use crate::controls::{self, Kind};
 use crate::keep::{self, Keeper, Rescue, Settings};
 use crate::record::Recorder;
+use crate::wave::{self, Wave};
 use crate::{Options, brand, timeline};
 
 const LANDR: &str = "aufx:Mstr:LNDR";
@@ -41,8 +42,13 @@ pub struct App {
     pub zoom: f32,
     pub scroll: f64,
     pub fit: bool,
+    /// The clip that is open in the wave editor.
+    pub wave: Option<Wave>,
+    pub clipboard: Option<Piece>,
     place: u64,
     player: Option<Player>,
+    /// Where playing ends in the wave editor.
+    until: u64,
     /// Play as soon as the plugins are ready.
     waiting: bool,
     rack: Rack,
@@ -96,6 +102,7 @@ impl App {
         let keeper = if own { Keeper::new().map_err(|e| eprintln!("{e:#}")).ok() } else { None };
         let file = options.files.iter().find(|f| f.extension().is_some_and(|e| e == "dawcast")).cloned();
         Self {
+            until: 0,
             waiting: options.play.is_some(),
             asking: options.ask,
             options,
@@ -109,6 +116,8 @@ impl App {
             zoom: 50.0,
             scroll: 0.0,
             fit: true,
+            wave: None,
+            clipboard: None,
             place: 0,
             player: None,
             rack: Rack::new(),
@@ -149,10 +158,37 @@ impl App {
         self.history.remember(self.project.clone());
     }
 
+    /// In the wave editor only its clip is heard.
+    fn heard(&self) -> Project {
+        let mut p = self.project.clone();
+        if let Some(w) = &self.wave {
+            p.tracks.iter_mut().for_each(|t| {
+                t.clips.retain(|c| c.id == w.clip);
+                (t.mute, t.solo) = (false, false);
+            });
+        }
+        p
+    }
+
+    /// What Play goes through: the selection, the clip in the wave editor, or everything.
+    fn stretch(&self) -> (u64, u64) {
+        let clip = self.wave.as_ref().and_then(|w| Some(wave::playable(w, self.clip(w.clip)?)));
+        clip.unwrap_or((0, self.project.length()))
+    }
+
+    pub fn edit_chosen(&mut self) {
+        let at = self.playhead();
+        let under = || self.project.tracks.iter().flat_map(|t| &t.clips).find(|c| c.start <= at && at < c.end()).map(|c| c.id);
+        match self.chosen.filter(|c| self.clip(*c).is_some()).or_else(under) {
+            Some(c) => self.open_wave(c),
+            None => self.say("Click a clip first"),
+        }
+    }
+
     /// To be called after every change, so that it is heard.
     pub fn changed(&mut self) {
         if let Some(p) = &self.player {
-            p.change(&self.project);
+            p.change(&self.heard());
         }
     }
 
@@ -177,8 +213,9 @@ impl App {
         if self.player.is_some() || self.waiting || self.recorder.busy() {
             self.stop();
         } else if self.project.length() > 0 {
-            if self.place >= self.project.length() {
-                self.place = 0;
+            let (from, to) = self.stretch();
+            if !(from..to).contains(&self.place) {
+                self.place = from;
             }
             self.waiting = true;
         }
@@ -199,8 +236,11 @@ impl App {
     pub fn start_player(&mut self) {
         let rack = self.rack.iter().filter(|(_, r)| r.status() == Status::Ready).map(|(i, r)| (*i, r.clone())).collect();
         let output = OutputSettings { device: self.recorder.settings.output.clone(), ..Default::default() };
+        let (to, end) = (self.stretch().1, self.heard().length());
+        // Started behind the selection, it goes on to the end.
+        self.until = if self.place < to { to } else { end };
         let silent = self.options.play.is_some() || self.options.record.is_some();
-        match Player::start(&self.project, self.sounds.clone(), rack, self.place, &output, if silent { 0.0 } else { 1.0 }) {
+        match Player::start(&self.heard(), self.sounds.clone(), rack, self.place, &output, if silent { 0.0 } else { 1.0 }) {
             Ok(p) => (self.player, self.clipped) = (Some(p), false),
             Err(e) => self.complain(format!("It can't play: {e:#}")),
         }
@@ -233,7 +273,8 @@ impl App {
         }
     }
 
-    fn after_history(&mut self) {
+    pub fn after_history(&mut self) {
+        prepare(&self.project, &mut self.sounds);
         // Other plugins or an end elsewhere need a new start.
         if self.player.is_some() {
             self.seek(self.playhead(), true);
@@ -241,6 +282,9 @@ impl App {
     }
 
     pub fn split(&mut self) {
+        if self.wave.is_some() {
+            return self.say("Go back to the tracks to split a clip");
+        }
         let at = self.playhead();
         let inside = |c: &&dawcast_core::Clip| c.start < at && at < c.end();
         let all = || self.project.tracks.iter().flat_map(|t| &t.clips).filter(inside);
@@ -289,11 +333,16 @@ impl App {
                 self.rack.clear();
                 (self.history, self.place, self.fit) = (History::default(), 0, true);
                 (self.saved, self.project, self.file) = (p.clone(), p, Some(file.to_owned()));
-                let files: std::collections::HashSet<_> = self.project.tracks.iter().flat_map(|t| &t.clips).map(|c| c.file.clone()).collect();
-                files.into_iter().filter(|f| !self.sounds.contains_key(f)).collect::<Vec<_>>().into_iter().for_each(|f| self.load(f));
+                self.wave = None;
+                self.load_missing();
             }
             Err(e) => self.complain(format!("{e:#}")),
         }
+    }
+
+    fn load_missing(&mut self) {
+        let files: Vec<_> = self.project.files().into_iter().filter(|f| !self.sounds.contains_key(&f.as_path().into())).collect();
+        files.into_iter().for_each(|f| self.load(f));
     }
 
     /// The settings the plugins have right now, put into the project.
@@ -325,7 +374,7 @@ impl App {
         let title = Some(self.project.tags.title.replace(['/', ':'], "-")).filter(|t| !t.trim().is_empty());
         let name = title.or_else(|| Some(self.file.as_ref()?.file_stem()?.to_string_lossy().into_owned())).unwrap_or_else(|| "Mix".into());
         let Some(file) = rfd::FileDialog::new().add_filter(f.name(), &[f.ending()]).set_file_name(format!("{name}.{}", f.ending())).save_file() else { return };
-        if self.sounds.contains_key(&file) {
+        if self.sounds.contains_key(&file.as_path().into()) {
             return self.complain("This file is used in the project. Choose another name.");
         }
         self.asking = false;
@@ -453,11 +502,12 @@ impl App {
                 News::Loaded(file, Ok(s)) => {
                     self.loading -= 1;
                     let length = s.frames.len() as u64;
-                    self.sounds.insert(file.clone(), Arc::new(s));
-                    if !self.project.tracks.iter().flat_map(|t| &t.clips).any(|c| c.file == file) {
+                    self.sounds.insert(file.as_path().into(), Arc::new(s));
+                    if !self.project.files().contains(&file) {
                         self.remember();
                         let id = self.project.add_file(&file, length, 0);
                         self.chosen = Some(id);
+                        self.wave = None;
                         match self.recorder.takes.remove(&file) {
                             // What was heard before the recording's place is there, but cut off.
                             Some((first, from)) => {
@@ -510,7 +560,7 @@ impl App {
         if let Some(p) = &self.player {
             self.levels = p.levels();
             self.clipped |= self.levels.iter().any(|l| l.1 > 1.0);
-            let (problem, dead, ended) = (p.problem(), p.dead(), p.position() >= self.project.length() && !self.recorder.busy());
+            let (problem, dead, ended) = (p.problem(), p.dead(), p.position() >= if self.wave.is_some() { self.until } else { self.project.length() } && !self.recorder.busy());
             if let Some(t) = problem {
                 self.complain(t);
             }
@@ -519,7 +569,7 @@ impl App {
                 self.complain("The sound output doesn't answer");
             } else if ended {
                 self.stop();
-                self.place = 0;
+                self.place = self.stretch().0;
             }
             ctx.request_repaint();
         } else {
@@ -553,12 +603,11 @@ impl App {
         self.rack.clear();
         (self.history, self.place, self.fit) = (History::default(), 0, true);
         (self.project, self.file) = (r.project, r.file);
-        let mut files: std::collections::HashSet<_> = self.project.tracks.iter().flat_map(|t| &t.clips).map(|c| c.file.clone()).collect();
         if let Some((file, from)) = r.take.filter(|t| t.0.exists()) {
             self.recorder.takes.insert(file.clone(), (from as i64, from));
-            files.insert(file);
+            self.load(file);
         }
-        files.into_iter().filter(|f| !self.sounds.contains_key(f)).collect::<Vec<_>>().into_iter().for_each(|f| self.load(f));
+        self.load_missing();
         self.say("Your unsaved work is back. Save it to keep it.");
     }
 
@@ -666,7 +715,7 @@ impl App {
 
     fn top(&mut self, ui: &mut Ui) {
         ui.horizontal_centered(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.spacing_mut().item_spacing.x = if ui.ctx().content_rect().width() < 1390.0 { 4.0 } else { 8.0 };
             if controls::button(ui, Kind::Start, 46.0, brand::BLUE, false, "Go to start", "Go to the start (Home)").clicked() {
                 self.seek(0, true);
             }
@@ -699,7 +748,8 @@ impl App {
                 let (undo, redo) = self.history.can();
                 if button(ui, "Redo", redo, &brand::keys("Do it again (Shift+Cmd+Z)")) { self.redo() }
                 if button(ui, "Undo", undo, &brand::keys("Take the last change back (Cmd+Z)")) { self.undo() }
-                if button(ui, "Split", self.project.length() > 0, "Cut the clip at the playhead (S)") { self.split() }
+                if button(ui, "Edit", self.project.length() > 0 && self.wave.is_none(), "Open the chosen clip in the wave editor (E, or double click it)") { self.edit_chosen() }
+                if button(ui, "Split", self.project.length() > 0 && self.wave.is_none(), "Cut the clip at the playhead (S)") { self.split() }
                 if button(ui, "Save", true, &brand::keys("Save the project (Cmd+S)")) { self.save() }
                 if button(ui, "Open", true, "Open a project") && let Some(f) = rfd::FileDialog::new().add_filter("Mcaster1DAWCast project", &["dawcast"]).pick_file() {
                     self.open(&f);
@@ -845,7 +895,9 @@ impl App {
             });
         });
         Panel::right("master").exact_size(272.0).frame(frame(brand::LIGHT, 14, 12)).show(ui, |ui| self.master(ui));
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(brand::WHITE)).show(ui, |ui| timeline::show(self, ui));
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(brand::WHITE)).show(ui, |ui| {
+            if self.wave.is_some() { wave::show(self, ui) } else { timeline::show(self, ui) }
+        });
         if self.asking {
             self.ask(&ctx);
         }

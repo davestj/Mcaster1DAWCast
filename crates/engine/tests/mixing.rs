@@ -28,7 +28,7 @@ fn one(frames: &[[f32; 2]]) -> (Project, Sounds, u64) {
     let file = Path::new("noise");
     let mut p = Project::default();
     let clip = p.add_file(file, frames.len() as u64, 0);
-    (p, Sounds::from([(file.to_owned(), Arc::new(Sound::new(frames.to_vec())))]), clip)
+    (p, Sounds::from([(file.into(), Arc::new(Sound::new(frames.to_vec())))]), clip)
 }
 
 #[test]

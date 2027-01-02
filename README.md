@@ -7,7 +7,8 @@ A digital audio workstation in Rust: multitrack, loops, wave editing and masteri
 - **Works today:** many tracks, recording over what plays, splitting, moving, trimming and fading clips, undo, Audio Unit and VST3
   effects on the master, recovery after a crash, and export as WAV, AIFF, FLAC, ALAC (macOS), MP3, M4A, Ogg Opus, Ogg Vorbis and AAC
   with tags, cover and a loudness target.
-- **Planned:** a sample-level wave editor, loops and MIDI, our own MC1 plugins, a mode for podcasts, publishing. See
+- **Wave editor:** double click a clip to cut, paste, normalize, fade, reverse or silence it down to the single sample. Your files never change.
+- **Planned:** a spectral view, loops and MIDI, our own MC1 plugins, a mode for podcasts, publishing. See
   [docs/PLAN.md](docs/PLAN.md).
 
 Build: Rust, then `tools/build-codecs.sh` once and `cargo build --release`. `packaging/` makes the installers, on a Mac, for all

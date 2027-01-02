@@ -1,0 +1,391 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The wave editor: one clip, as large as the window, down to single samples.
+
+use dawcast_core::{Change, Clip, Piece, RATE, SHORTEST};
+use dawcast_engine::{PEAK, Sound};
+use eframe::egui::{self, Align, Align2, FontId, Key, Layout, Pos2, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
+
+use crate::app::App;
+use crate::{brand, timeline};
+
+const RULER: f32 = 28.0;
+const EDGE: f32 = 10.0;
+/// Highest level after Normalize, in thousandths of a decibel. A little room keeps MP3 and the like from clipping.
+const CEILING: f32 = -1_000.0;
+
+/// All frames here are counted from the beginning of the clip.
+pub struct Wave {
+    pub clip: u64,
+    pub zoom: f32,
+    pub scroll: f64,
+    pub fit: bool,
+    pub chosen: Option<(u64, u64)>,
+    /// The side of the selection that stays while the other is dragged.
+    anchor: u64,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Tool { Copy, Cut, Paste, Delete, Keep, Silence, Normalize, Quieter, Louder, Reverse, FadeIn, FadeOut, Center, Zero }
+
+impl Tool {
+    const ALL: [(Self, &str, &str); 14] = [
+        (Self::Cut, "Cut", "Take the selection out and keep it for Paste (Cmd+X)"),
+        (Self::Copy, "Copy", "Keep the selection for Paste (Cmd+C)"),
+        (Self::Paste, "Paste", "Put in what was copied, at the playhead or in place of the selection (Cmd+V)"),
+        (Self::Delete, "Delete", "Take the selection out; what follows closes the gap (Delete)"),
+        (Self::Keep, "Keep only", "Cut off everything outside the selection. It stays at its place in the project."),
+        (Self::Silence, "Silence", "Make the selection silent, without changing its length"),
+        (Self::Normalize, "Normalize", "As loud as possible: the highest peak goes to -1 dB. Without a selection, the whole clip."),
+        (Self::Quieter, "-3 dB", "Quieter. Without a selection, the whole clip."),
+        (Self::Louder, "+3 dB", "Louder. Without a selection, the whole clip."),
+        (Self::FadeIn, "Fade in", "From silence to full volume over the selection"),
+        (Self::FadeOut, "Fade out", "From full volume to silence over the selection"),
+        (Self::Reverse, "Reverse", "Play it backwards. Without a selection, the whole clip."),
+        (Self::Center, "Center", "Remove a constant offset (DC), which some sound cards add. Without a selection, the whole clip."),
+        (Self::Zero, "To zero", "Move both ends of the selection to where the wave crosses zero, so that cuts don't click (Z)"),
+    ];
+
+    /// The others work on the whole clip when nothing is selected.
+    fn needs_selection(self) -> bool {
+        matches!(self, Self::Copy | Self::Cut | Self::Delete | Self::Keep | Self::Silence | Self::FadeIn | Self::FadeOut | Self::Zero)
+    }
+}
+
+/// The closest frame at which both sides together cross zero, within 20 ms.
+fn zero(sound: &Sound, at: u64) -> u64 {
+    let mid = |i: u64| sound.frames.get(i as usize).map_or(0.0, |f| f[0] + f[1]);
+    let crosses = |i: &u64| mid(*i) == 0.0 || *i > 0 && (mid(*i) > 0.0) != (mid(*i - 1) > 0.0);
+    (0..u64::from(RATE) / 50).flat_map(|d| [at.saturating_sub(d), at + d]).find(|i| *i <= sound.frames.len() as u64 && crosses(i)).unwrap_or(at)
+}
+
+impl App {
+    pub fn open_wave(&mut self, clip: u64) {
+        if self.recorder.busy() {
+            return self.say("Stop the recording first");
+        }
+        if self.clip(clip).is_some() {
+            self.stop();
+            self.chosen = Some(clip);
+            self.wave = Some(Wave { clip, zoom: 50.0, scroll: 0.0, fit: true, chosen: None, anchor: 0 });
+        }
+    }
+
+    pub fn close_wave(&mut self) {
+        if self.wave.is_some() {
+            self.stop();
+            self.wave = None;
+        }
+    }
+
+    pub fn clip(&self, id: u64) -> Option<&Clip> {
+        self.project.tracks.iter().flat_map(|t| &t.clips).find(|c| c.id == id)
+    }
+
+    /// The playhead inside the clip.
+    fn inside(&self, c: &Clip) -> u64 {
+        self.playhead().saturating_sub(c.start).min(c.length)
+    }
+
+    pub fn use_tool(&mut self, tool: Tool) {
+        let Some(w) = &self.wave else { return };
+        let (id, chosen) = (w.clip, w.chosen);
+        let Some(c) = self.clip(id).cloned() else { return };
+        if tool.needs_selection() && chosen.is_none() {
+            return self.say("Drag over the wave to select something first");
+        }
+        let (from, to) = chosen.unwrap_or((0, c.length));
+        let length = to - from;
+        let select = |app: &mut Self, s: Option<(u64, u64)>| if let Some(w) = &mut app.wave { w.chosen = s };
+        let change = match tool {
+            Tool::Copy | Tool::Cut => {
+                self.clipboard = Some(Piece { source: c.source.clone(), from: c.offset + from, length });
+                if tool == Tool::Copy {
+                    return self.say(format!("Copied {:.3} seconds", length as f64 / f64::from(RATE)));
+                }
+                Change::Delete
+            }
+            Tool::Paste => {
+                let Some(piece) = self.clipboard.clone() else { return self.say("Nothing was copied yet") };
+                let before = self.project.clone();
+                let mut at = self.inside(&c);
+                if chosen.is_some() {
+                    // First the new, then the old away: this also works when everything is selected.
+                    at = from;
+                }
+                if !self.project.paste(id, at, &piece) {
+                    return;
+                }
+                if chosen.is_some() && !self.project.edit(id, at + piece.length, length, Change::Delete) {
+                    self.project = before;
+                    return self.say("There would be too little left");
+                }
+                self.history.remember(before);
+                select(self, Some((at, at + piece.length)));
+                return self.edited("Paste");
+            }
+            Tool::Keep => {
+                let before = self.project.clone();
+                if !self.project.keep_only(id, from, length) {
+                    return self.say("The selection is too short: a clip has at least 10 ms");
+                }
+                self.history.remember(before);
+                select(self, None);
+                if let Some(w) = &mut self.wave { w.fit = true }
+                return self.edited("Keep only");
+            }
+            Tool::Zero => {
+                if let Some(s) = self.sounds.get(&c.source) {
+                    let [a, b] = [from, to].map(|f| zero(s, c.offset + f).saturating_sub(c.offset).min(c.length));
+                    select(self, (a < b).then_some((a, b)));
+                }
+                return;
+            }
+            Tool::Normalize => {
+                let Some(s) = self.sounds.get(&c.source) else { return };
+                let range = s.frames.get((c.offset + from) as usize..((c.offset + to) as usize).min(s.frames.len())).unwrap_or_default();
+                let peak = range.iter().flatten().fold(0.0f32, |p, s| p.max(s.abs()));
+                if peak < 1e-5 {
+                    return self.say("There is only silence");
+                }
+                let gain = (CEILING - 20_000.0 * peak.log10()).floor() as i32;
+                if gain.abs() < 2 {
+                    return self.say("It is as loud as possible already");
+                }
+                Change::Gain(gain)
+            }
+            Tool::Delete => Change::Delete,
+            Tool::Silence => Change::Silence,
+            Tool::Quieter => Change::Gain(-3_000),
+            Tool::Louder => Change::Gain(3_000),
+            Tool::Reverse => Change::Reverse,
+            Tool::FadeIn => Change::FadeIn,
+            Tool::FadeOut => Change::FadeOut,
+            Tool::Center => Change::Center,
+        };
+        let gone = change == Change::Delete;
+        let before = self.project.clone();
+        if !self.project.edit(id, from, length, change) {
+            return self.say("There would be too little left: a clip has at least 10 ms");
+        }
+        self.history.remember(before);
+        if gone {
+            select(self, None);
+            self.seek(c.start + from, true);
+        }
+        let name = Tool::ALL.iter().find(|t| t.0 == tool).map_or("", |t| t.1);
+        self.edited(name);
+    }
+
+    fn edited(&mut self, what: &str) {
+        self.say(format!("{what}: done. The file itself stays as it was."));
+        self.after_history();
+    }
+}
+
+pub fn keys(app: &mut App, ctx: &egui::Context) {
+    use egui::{Event, Modifiers as M};
+    let events: Vec<Tool> = ctx.input(|i| i.events.iter().filter_map(|e| match e {
+        Event::Copy => Some(Tool::Copy),
+        Event::Cut => Some(Tool::Cut),
+        Event::Paste(_) => Some(Tool::Paste),
+        _ => None,
+    }).collect());
+    for t in events {
+        app.use_tool(t);
+        // The system only tells us about Paste when there is something in its own clipboard.
+        if t != Tool::Paste && let Some(p) = &app.clipboard {
+            ctx.copy_text(format!("{:.3} s of {}", p.length as f64 / f64::from(RATE), p.source.name()));
+        }
+    }
+    let pressed = |m: M, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
+    let whole = app.wave.as_ref().and_then(|w| app.clip(w.clip)).map_or(0, |c| c.length);
+    if pressed(M::COMMAND, Key::A) && let Some(w) = &mut app.wave { w.chosen = Some((0, whole)) }
+    if pressed(M::NONE, Key::Z) { app.use_tool(Tool::Zero) }
+    if pressed(M::NONE, Key::F) && let Some(w) = &mut app.wave { w.fit = true }
+    if pressed(M::NONE, Key::Delete) || pressed(M::NONE, Key::Backspace) { app.use_tool(Tool::Delete) }
+    if pressed(M::NONE, Key::Escape) {
+        match &mut app.wave {
+            Some(w) if w.chosen.is_some() => w.chosen = None,
+            _ => app.close_wave(),
+        }
+    }
+}
+
+pub fn show(app: &mut App, ui: &mut Ui) {
+    let Some(mut w) = app.wave.take() else { return };
+    // Undo may have taken the clip away.
+    let Some(c) = app.clip(w.clip).cloned() else { return };
+    w.chosen = w.chosen.map(|(a, b)| (a, b.min(c.length))).filter(|(a, b)| a < b);
+    let chosen = w.chosen;
+    app.wave = Some(w);
+    let (mut close, mut tool) = (false, None);
+    egui::Frame::new().fill(brand::LIGHT).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            let b = egui::Button::new(brand::heading("Tracks", 13.5).color(brand::WHITE)).fill(brand::CORP_BLUE).min_size(vec2(74.0, 28.0));
+            close = ui.add(b).on_hover_text("Back to all tracks (Escape)").clicked();
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let s = |f: u64| f as f64 / f64::from(RATE);
+                let text = match chosen {
+                    Some((a, b)) => format!("{:.3} to {:.3} s, {:.3} s long", s(a), s(b), s(b - a)),
+                    None => format!("{:.3} s", s(c.length)),
+                };
+                ui.label(RichText::new(text).monospace().size(13.0)).on_hover_text("The selection, or the whole clip");
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| { ui.add(egui::Label::new(brand::heading(&c.source.name(), 15.0)).truncate()); });
+            });
+        });
+        ui.add_space(3.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
+            for (t, name, tip) in Tool::ALL {
+                let on = match t { Tool::Paste => app.clipboard.is_some(), _ => chosen.is_some() || !t.needs_selection() };
+                if ui.add_enabled(on, egui::Button::new(name).min_size(vec2(0.0, 28.0))).on_hover_text(brand::keys(tip)).on_disabled_hover_text(brand::keys(tip)).clicked() {
+                    tool = Some(t);
+                }
+            }
+        });
+    });
+    if close {
+        return app.close_wave();
+    }
+    if let Some(t) = tool {
+        app.use_tool(t);
+    }
+    area(app, ui);
+}
+
+fn area(app: &mut App, ui: &mut Ui) {
+    let Some(mut w) = app.wave.take() else { return };
+    let Some(c) = app.clip(w.clip).cloned() else { return };
+    let area = ui.available_rect_before_wrap();
+    let rate = f64::from(RATE);
+    let wide = f64::from(area.width() - 2.0 * EDGE);
+    // A sample is never wider than 20 points, and the whole clip never narrower than half the window.
+    let (least, most) = ((wide * rate / c.length as f64) as f32, (20.0 * rate) as f32);
+    if std::mem::take(&mut w.fit) {
+        (w.zoom, w.scroll) = (least, 0.0);
+    }
+    if let Some(p) = ui.input(|i| i.pointer.hover_pos()).filter(|p| area.contains(*p)) {
+        let (zoom, scroll) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta()));
+        let at = w.scroll + f64::from((p.x - area.left() - EDGE) / w.zoom);
+        w.zoom = (w.zoom * zoom).clamp(least.min(most) * 0.5, most);
+        w.scroll = at - f64::from((p.x + scroll.x - area.left() - EDGE) / w.zoom);
+    }
+    w.scroll = w.scroll.clamp(0.0, (c.length as f64 / rate - wide / f64::from(w.zoom)).max(0.0));
+    let (left, zoom, scroll) = (area.left() + EDGE, f64::from(w.zoom), w.scroll);
+    let x = |frame: u64| left + ((frame as f64 / rate - scroll) * zoom) as f32;
+    let frame = |x: f32| (((scroll + f64::from(x - left) / zoom).max(0.0) * rate).round() as u64).min(c.length);
+
+    let ruler = Rect::from_min_size(area.min, vec2(area.width(), RULER));
+    let waves = Rect::from_min_max(pos2(area.left(), ruler.bottom()), area.max);
+    let painter = ui.painter().with_clip_rect(area);
+    painter.rect_filled(ruler, 0.0, brand::NAVY);
+    timeline::marks(&painter, ruler, left, w.zoom, scroll);
+
+    let r = ui.interact(ruler, ui.scope_id().with("wave ruler"), Sense::click_and_drag()).on_hover_text("Click or drag to move the playhead");
+    if let Some(p) = r.interact_pointer_pos().filter(|_| r.clicked() || r.dragged() || r.drag_stopped()) {
+        app.seek(c.start + frame(p.x), !r.dragged() || r.drag_stopped());
+    }
+    let r = ui.interact(waves, ui.scope_id().with("wave"), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::Text);
+    brand::name(ui, &r, "Wave");
+    let held = |at: f32| w.chosen.and_then(|(a, b)| if (x(a) - at).abs() < 7.0 { Some(b) } else if (x(b) - at).abs() < 7.0 { Some(a) } else { None });
+    if r.hovered() && ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| held(p.x).is_some()) {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    }
+    if r.drag_started() && let Some(p) = ui.input(|i| i.pointer.press_origin()) {
+        w.anchor = held(p.x).unwrap_or(frame(p.x));
+    }
+    if let Some(p) = r.interact_pointer_pos() {
+        if r.dragged() {
+            let to = frame(p.x);
+            w.chosen = (to != w.anchor).then_some((to.min(w.anchor), to.max(w.anchor)));
+            // Beyond the edge it goes on by itself.
+            let over = (p.x - area.right()).max(0.0) + (p.x - area.left()).min(0.0);
+            if over != 0.0 {
+                w.scroll = (w.scroll + f64::from(over) * 0.15 / zoom).max(0.0);
+                ui.ctx().request_repaint();
+            }
+        } else if r.double_clicked() {
+            w.chosen = Some((0, c.length));
+        } else if r.clicked() {
+            let (to, from) = (frame(p.x), app.playhead().saturating_sub(c.start).min(c.length));
+            if ui.input(|i| i.modifiers.shift) && to != from {
+                w.chosen = Some((to.min(from), to.max(from)));
+            } else {
+                w.chosen = None;
+                app.seek(c.start + to, true);
+            }
+        }
+    }
+
+    if let Some((a, b)) = w.chosen {
+        let marked = Rect::from_x_y_ranges(x(a)..=x(b), waves.y_range());
+        painter.rect_filled(marked, 0.0, ui.visuals().selection.bg_fill);
+    }
+    let half = waves.height() / 2.0;
+    for side in 0..2 {
+        let lane = Rect::from_min_size(waves.min + vec2(0.0, half * side as f32), vec2(waves.width(), half));
+        // Half the height is -6 dB.
+        for (part, line) in [(0.0, brand::BORDER), (0.5, brand::ACCENT_BG), (-0.5, brand::ACCENT_BG)] {
+            painter.hline(lane.x_range(), lane.center().y - part * (half * 0.5 - 8.0), Stroke::new(1.0, line));
+        }
+        match app.sounds.get(&c.source) {
+            Some(s) => {
+                let clip = Rect::from_x_y_ranges(x(0)..=x(c.length), lane.y_range());
+                draw(&painter.with_clip_rect(clip.intersect(lane)), s, side, c.offset as f64 + scroll * rate, rate / zoom, left, lane);
+            }
+            None => { painter.text(lane.center(), Align2::CENTER_CENTER, "The file is missing", FontId::proportional(14.0), brand::RED); }
+        }
+        painter.text(lane.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, ["Left", "Right"][side], FontId::proportional(11.5), brand::MUTED);
+    }
+    painter.hline(waves.x_range(), waves.center().y, Stroke::new(1.0, brand::BORDER));
+    if let Some((a, b)) = w.chosen {
+        for at in [x(a), x(b)] {
+            painter.vline(at, waves.y_range(), Stroke::new(1.5, brand::CORP_BLUE));
+        }
+    }
+    let now = app.playhead();
+    if (c.start..=c.end()).contains(&now) {
+        timeline::playhead(&painter, x(now - c.start), area.y_range(), ruler.bottom());
+    }
+    app.wave = Some(w);
+}
+
+/// One side of a sound. `first` is the frame at the left edge, `each` the frames in a point.
+fn draw(painter: &egui::Painter, sound: &Sound, side: usize, first: f64, each: f64, left: f32, lane: Rect) {
+    let (middle, height) = (lane.center().y, lane.height() * 0.5 - 8.0);
+    let y = |v: f32| middle - v.clamp(-1.0, 1.0) * height;
+    let seen = painter.clip_rect();
+    let pixel = 1.0 / painter.pixels_per_point();
+    let at = |x: f32| (first + f64::from(x - left) * each).max(0.0);
+    let all = sound.frames.len();
+    if each * f64::from(pixel) < 2.0 {
+        let (from, to) = (at(seen.left()) as usize, (at(seen.right()).ceil() as usize + 1).min(all));
+        let points: Vec<Pos2> = (from..to.max(from)).map(|i| pos2(left + ((i as f64 - first) / each) as f32, y(sound.frames[i][side]))).collect();
+        if each < 0.2 {
+            points.iter().for_each(|p| { painter.circle_filled(*p, 3.0, brand::CORP_BLUE); });
+        }
+        painter.add(egui::Shape::line(points, Stroke::new(1.5, brand::BLUE)));
+        return;
+    }
+    let mut x = seen.left();
+    while x < seen.right() {
+        let (a, b) = (at(x) as usize, at(x + pixel) as usize);
+        let span = |all: [f32; 2], s: [f32; 2]| [all[0].min(s[0]), all[1].max(s[1])];
+        let none = [f32::MAX, f32::MIN];
+        let [low, high] = if b - a > PEAK {
+            sound.peaks.get(a / PEAK..(b / PEAK + 1).min(sound.peaks.len())).unwrap_or_default().iter().fold(none, |all, p| span(all, p[side]))
+        } else {
+            sound.frames.get(a..(b + 1).min(all)).unwrap_or_default().iter().fold(none, |all, f| span(all, [f[side]; 2]))
+        };
+        if low <= high {
+            painter.vline(x, y(high)..=y(low) + pixel, Stroke::new(pixel, if high > 1.0 || low < -1.0 { brand::RED } else { brand::BLUE }));
+        }
+        x += pixel;
+    }
+}
+
+/// Too short to be played or kept.
+pub fn playable(w: &Wave, c: &Clip) -> (u64, u64) {
+    let (a, b) = w.chosen.filter(|(a, b)| b - a >= SHORTEST).unwrap_or((0, c.length));
+    (c.start + a, c.start + b.min(c.length))
+}

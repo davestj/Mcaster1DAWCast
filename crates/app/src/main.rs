@@ -9,13 +9,14 @@ mod record;
 #[cfg(test)]
 mod tests;
 mod timeline;
+mod wave;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use dawcast_core::Project;
-use dawcast_engine::{Depth, Format, Sound, Sounds, Target, export};
+use dawcast_engine::{Depth, Format, Sound, Sounds, Target, export, prepare};
 use eframe::egui;
 
 #[derive(Default)]
@@ -43,6 +44,8 @@ pub struct Options {
     pub loudness: Option<f64>,
     /// Start with the export window open.
     pub ask: bool,
+    /// Start in the wave editor, with the first clip.
+    pub edit: bool,
     pub title: Option<String>,
     pub cover: Option<PathBuf>,
     pub size: Option<[f32; 2]>,
@@ -70,6 +73,7 @@ fn options() -> Result<Options> {
             }
             "--lossless" => o.lossless = true,
             "--ask" => o.ask = true,
+            "--edit" => o.edit = true,
             "--title" => o.title = Some(next()?),
             "--cover" => o.cover = Some(next()?.into()),
             "--size" => {
@@ -95,13 +99,15 @@ fn gather(o: &Options) -> Result<(Project, Sounds)> {
         let f = std::path::absolute(f)?;
         let s = Arc::new(Sound::load(&f, p.rate)?);
         p.add_file(&f, s.frames.len() as u64, 0);
-        sounds.insert(f, s);
+        sounds.insert(f.as_path().into(), s);
     }
-    for c in p.tracks.iter().flat_map(|t| &t.clips) {
-        if !sounds.contains_key(&c.file) {
-            sounds.insert(c.file.clone(), Arc::new(Sound::load(&c.file, p.rate)?));
+    for f in p.files() {
+        let key = f.as_path().into();
+        if !sounds.contains_key(&key) {
+            sounds.insert(key, Arc::new(Sound::load(&f, p.rate)?));
         }
     }
+    prepare(&p, &mut sounds);
     if !o.plugins.is_empty() {
         let all = dawcast_host::list(None);
         for id in &o.plugins {
@@ -149,7 +155,13 @@ fn main() -> Result<()> {
         Box::new(move |cc| {
             brand::apply(&cc.egui_ctx);
             controls::install(cc.wgpu_render_state.as_ref().ok_or("there is no graphics processor")?);
-            Ok(Box::new(app::App::new(o, project, sounds)))
+            let (edit, play) = (o.edit, o.play.is_some());
+            let mut app = app::App::new(o, project, sounds);
+            if edit {
+                app.edit_chosen();
+                if play { app.toggle() }
+            }
+            Ok(Box::new(app))
         }),
     );
     run.map_err(|e| anyhow::anyhow!("{e}"))

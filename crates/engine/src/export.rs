@@ -51,8 +51,8 @@ fn render(p: &Project, sounds: &Sounds, mut progress: impl FnMut(f32) -> bool, m
 pub fn export(p: &Project, sounds: &Sounds, file: &Path, target: &Target, mut progress: impl FnMut(f32) -> bool) -> Result<Option<Loudness>> {
     let length = p.length();
     ensure!(length > 0, "there is nothing to export");
-    let missing = p.tracks.iter().flat_map(|t| &t.clips).find(|c| !sounds.contains_key(&c.file));
-    ensure!(missing.is_none(), "{} isn't there", missing.map_or_else(String::new, |c| c.file.display().to_string()));
+    let missing = p.tracks.iter().flat_map(|t| &t.clips).find(|c| !sounds.contains_key(&c.source));
+    ensure!(missing.is_none(), "{} isn't there", missing.map_or_else(String::new, |c| c.source.file.display().to_string()));
     let (mut volume, mut loudness) = (1.0, None);
     if let Some(wanted) = target.loudness {
         let mut meter = EbuR128::new(2, p.rate, Mode::I | Mode::TRUE_PEAK)?;

@@ -21,13 +21,13 @@ pub const PEAK: usize = 256;
 /// A whole file in memory, in stereo at the project's rate.
 pub struct Sound {
     pub frames: Vec<[f32; 2]>,
-    /// Lowest and highest sample of every `PEAK` frames.
-    pub peaks: Vec<[f32; 2]>,
+    /// Lowest and highest sample of every `PEAK` frames, left and right.
+    pub peaks: Vec<[[f32; 2]; 2]>,
 }
 
 impl Sound {
     pub fn new(frames: Vec<[f32; 2]>) -> Self {
-        let outline = |c: &[[f32; 2]]| c.iter().flatten().fold([0.0f32; 2], |[l, h], s| [l.min(*s), h.max(*s)]);
+        let outline = |c: &[[f32; 2]]| [0, 1].map(|side| c.iter().fold([f32::MAX, f32::MIN], |[l, h], f| [l.min(f[side]), h.max(f[side])]));
         Self { peaks: frames.chunks(PEAK).map(outline).collect(), frames }
     }
 

@@ -3,13 +3,15 @@
 Digital audio workstation in Rust. Plan and decisions: `docs/PLAN.md`. Notes that don't belong in this public repo: `docs/NOTES.local.md`.
 The C++ app in `../Mcaster1DAWCast_OLD` is a read-only reference and holds the old history. Never push from there.
 
-## State: phase 0, 2.0.4-alpha
+## State: phase 2, 2.0.5-alpha
 
 Works: files on tracks (WAV, AIFF, FLAC, MP3, M4A, Ogg Vorbis and Opus), moving, splitting, trimming, fades, undo, volume, pan,
 mute, solo, recording while the rest plays, choice of devices, AU and VST3 on the master, projects, recovery after a crash, export
 as WAV, AIFF, FLAC, ALAC, MP3, M4A, Opus, Vorbis and AAC with tags and cover.
+Wave editor: select, cut, copy, paste, delete, silence, normalize, gain, fades, reverse, DC offset, ends to zero crossings, hearing only the clip.
 Open: LANDR audibly mastering a song (needs the license key entered). Of phase 1: long recordings (later, with an external drive), whether a take lands exactly on the beat (needs a cable or a person).
-Limits for now: whole files are kept in memory; projects are always 48 kHz; exported WAV and M4A end at 4 GB.
+Of phase 2: spectral view, regions and markers, batch processing.
+Limits for now: every edit renders the whole file again, in the window's thread; whole files are kept in memory; projects are always 48 kHz; exported WAV and M4A end at 4 GB.
 
 ## Commands
 
@@ -34,6 +36,7 @@ Limits for now: whole files are kept in memory; projects are always 48 kHz; expo
 
 - `app/src/tests.rs`: tests that use the window with a pointer and a keyboard. Every new control or gesture gets one.
 
+- `core/src/edit.rs`: edits as a list over the file (`Source`), one for each clip; `engine/src/edit.rs` carries them out, `app/src/wave.rs` is the window.
 - `core`: project and undo. `engine`: decoding, mixing, playing, export; playing and export share `mix` and `master`.
 - `host`, `audio`: copied from Mcaster1MovieMate on 2027-01-01. `engine/src/resample.rs` is from Mcaster1DSPEncoder2, the decoder from
   Mcaster1PodBooth. Never change those projects from here.

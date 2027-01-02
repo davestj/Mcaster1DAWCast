@@ -2,6 +2,7 @@
 //! Reading files, mixing, the plugins on the master, playing and exporting.
 //! Playing and exporting use the same `Desk`, so they sound the same.
 
+mod edit;
 mod export;
 mod formats;
 mod player;
@@ -11,19 +12,20 @@ mod sound;
 mod tags;
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
 pub use dawcast_audio::{Devices, Event, Input, InputFormat, InputSettings, OutputSettings, Part, Take, watch_devices};
-use dawcast_core::{Insert, Moment, Project, gain};
+use dawcast_core::{Insert, Moment, Project, Source, gain};
 use dawcast_host::{Load, Remote};
+pub use edit::prepare;
 pub use export::{Loudness, export};
 pub use formats::{Depth, Format, Target};
 pub use player::Player;
 pub use sound::{PEAK, Sound};
 
-pub type Sounds = HashMap<PathBuf, Arc<Sound>>;
+/// Every file as it is, and the edited sounds of clips.
+pub type Sounds = HashMap<Source, Arc<Sound>>;
 /// Running plugins by the id of their insert.
 pub type Rack = HashMap<u64, Arc<Remote>>;
 
@@ -53,7 +55,7 @@ pub fn mix(p: &Project, sounds: &Sounds, from: u64, out: &mut [f32]) {
         let sides = [volume * (1.0 - t.pan.max(0.0)), volume * (1.0 + t.pan.min(0.0))];
         for c in &t.clips {
             let (begin, end) = (c.start.max(from), c.end().min(to));
-            let Some(sound) = sounds.get(&c.file).filter(|_| begin < end) else { continue };
+            let Some(sound) = sounds.get(&c.source).filter(|_| begin < end) else { continue };
             let first = (c.offset + begin - c.start) as usize;
             let frames = sound.frames.get(first..).unwrap_or_default();
             let place = &mut out[(begin - from) as usize * 2..(end - from) as usize * 2];

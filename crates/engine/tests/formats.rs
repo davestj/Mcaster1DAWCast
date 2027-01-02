@@ -38,7 +38,7 @@ fn round(target: &Target) -> Sound {
     let mut p = Project::default();
     p.add_file(file, sound.len() as u64, 0);
     p.tags.title = "Prüfung".into();
-    let sounds = Sounds::from([(file.to_owned(), Arc::new(Sound::new(sound)))]);
+    let sounds = Sounds::from([(file.into(), Arc::new(Sound::new(sound)))]);
     let name = format!("dawcast-{}-{:?}-{}-{}-{}.{}", std::process::id(), target.format, target.depth.bits(), target.kbps, target.rate, target.format.ending());
     let out: PathBuf = std::env::temp_dir().join(name);
     export(&p, &sounds, &out, target, |_| true).unwrap();
@@ -95,7 +95,7 @@ fn loudness_is_reached_without_distortion() {
     let (file, sound) = (Path::new("music"), music());
     let mut p = Project::default();
     p.add_file(file, sound.len() as u64, 0);
-    let sounds = Sounds::from([(file.to_owned(), Arc::new(Sound::new(sound)))]);
+    let sounds = Sounds::from([(file.into(), Arc::new(Sound::new(sound)))]);
     for (wanted, limited) in [(-23.0, false), (-16.0, false), (-5.0, true)] {
         let out = std::env::temp_dir().join(format!("dawcast-{}-loud{wanted}.wav", std::process::id()));
         let told = export(&p, &sounds, &out, &Target { loudness: Some(wanted), ..Target::new(Format::Wav) }, |_| true).unwrap().unwrap();

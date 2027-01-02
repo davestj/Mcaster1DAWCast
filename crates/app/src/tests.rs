@@ -24,7 +24,7 @@ fn window() -> Harness<'static, App> {
     for name in ["one.wav", "two.wav"] {
         let file = PathBuf::from(name);
         p.add_file(&file, LENGTH, 0);
-        sounds.insert(file, Arc::new(Sound::new(vec![[0.25, -0.25]; LENGTH as usize])));
+        sounds.insert(file.as_path().into(), Arc::new(Sound::new(vec![[0.25, -0.25]; LENGTH as usize])));
     }
     let app = App::new(Options::default(), p, sounds);
     let mut h = Harness::builder().with_size(SCREEN).with_step_dt(1.0 / 60.0).build_ui_state(|ui, app: &mut App| app.show(ui), app);
@@ -183,12 +183,117 @@ fn export_window_takes_tags() {
     assert!(p.tracks.iter().all(|t| t.clips.len() == 1), "keys typed into a field do nothing else");
 }
 
+fn frames(h: &Harness<'_, App>) -> Vec<[f32; 2]> {
+    let c = clip(h, 0);
+    h.state().sounds[&c.source].frames[c.offset as usize..c.end() as usize - c.start as usize + c.offset as usize].to_vec()
+}
+
+/// The first track in the wave editor, and a function for places on it.
+fn editor() -> (Harness<'static, App>, impl Fn(f32) -> Pos2) {
+    let mut h = window();
+    let at = place(&h, "Clip one.wav").center() + vec2(0.0, 12.0);
+    for pressed in [true, false, true, false] {
+        h.event(Event::PointerMoved(at));
+        h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.step();
+    }
+    h.run_steps(3);
+    let all = place(&h, "Wave");
+    (h, move |part: f32| pos2(all.left() + 10.0 + (all.width() - 20.0) * part, all.top() + all.height() * 0.3))
+}
+
+fn chosen(h: &Harness<'_, App>) -> Option<(u64, u64)> {
+    h.state().wave.as_ref().unwrap().chosen
+}
+
+#[test]
+fn wave_select_delete_undo() {
+    let (mut h, at) = editor();
+    drag(&mut h, at(0.5), at(0.2));
+    let (a, b) = chosen(&h).unwrap();
+    assert!(near(a, LENGTH / 5) && near(b, LENGTH / 2), "{a} {b}");
+    drag(&mut h, at(0.2), at(0.3));
+    assert!(near(chosen(&h).unwrap().0, LENGTH * 3 / 10) && chosen(&h).unwrap().1 == b, "an edge can be moved alone");
+    let (a, b) = chosen(&h).unwrap();
+    press(&mut h, Modifiers::NONE, Key::Delete);
+    assert_eq!(clip(&h, 0).length, LENGTH - (b - a));
+    assert_eq!(frames(&h).len() as u64, LENGTH - (b - a));
+    assert_eq!((h.state().playhead(), chosen(&h)), (a, None), "the playhead is at the cut");
+    assert_eq!(clip(&h, 1).length, LENGTH, "the other track stays as it was");
+    press(&mut h, Modifiers::COMMAND, Key::Z);
+    assert_eq!((clip(&h, 0).length, frames(&h).len() as u64), (LENGTH, LENGTH));
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    assert!(h.state().wave.is_none() && h.query_by_label("Clip one.wav").is_some(), "Escape goes back to the tracks");
+}
+
+#[test]
+fn wave_copy_cut_paste() {
+    let (mut h, at) = editor();
+    drag(&mut h, at(0.0), at(0.1));
+    click_on(&mut h, "Silence");
+    h.event(Event::Copy);
+    h.run_steps(2);
+    let n = chosen(&h).unwrap().1;
+    assert!(near(n, LENGTH / 10));
+    click(&mut h, at(0.5));
+    let place = h.state().playhead();
+    assert!(near(place, LENGTH / 2) && chosen(&h).is_none());
+    h.event(Event::Paste(String::new()));
+    h.run_steps(2);
+    let all = frames(&h);
+    assert_eq!((all.len() as u64, chosen(&h)), (LENGTH + n, Some((place, place + n))));
+    let quiet = |f: u64| all[f as usize] == [0.0; 2];
+    assert!(!quiet(place - 1) && quiet(place) && quiet(place + n - 1) && !quiet(place + n));
+    // In place of everything.
+    press(&mut h, Modifiers::COMMAND, Key::A);
+    click_on(&mut h, "Paste");
+    assert_eq!(frames(&h), vec![[0.0; 2]; n as usize]);
+    press(&mut h, Modifiers::COMMAND, Key::Z);
+    assert_eq!(frames(&h), all, "one step of undo");
+    h.event(Event::Cut);
+    h.run_steps(2);
+    assert_eq!(frames(&h).len() as u64, LENGTH, "the selection is still there, and is cut");
+    press(&mut h, Modifiers::COMMAND, Key::Z);
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    h.event(Event::Cut);
+    h.run_steps(2);
+    assert_eq!(clip(&h, 0).length, LENGTH + n, "without a selection, nothing is cut");
+}
+
+#[test]
+fn wave_tools() {
+    let (mut h, at) = editor();
+    click_on(&mut h, "Normalize");
+    let peak = frames(&h).iter().flatten().fold(0.0f32, |p, s| p.max(s.abs()));
+    assert!((20.0 * peak.log10() + 1.0).abs() < 0.01, "{peak}");
+    drag(&mut h, at(0.25), at(0.75));
+    let (a, b) = chosen(&h).unwrap();
+    for name in ["-3 dB", "+3 dB", "Reverse", "Fade in", "Fade out", "Center"] {
+        let (before, edits) = (frames(&h), clip(&h, 0).source.edits.len());
+        click_on(&mut h, name);
+        let now = frames(&h);
+        assert_eq!(clip(&h, 0).source.edits.len(), edits + 1, "{name}");
+        assert_eq!((&now[..a as usize], &now[b as usize..]), (&before[..a as usize], &before[b as usize..]), "{name} stays inside the selection");
+    }
+    click_on(&mut h, "Keep only");
+    let c = clip(&h, 0);
+    assert_eq!((c.start, c.length), (a, b - a), "it stays where it was");
+    click_on(&mut h, "Tracks");
+    assert!(h.state().wave.is_none());
+}
+
 /// No two things that can be clicked are on top of each other, and nothing is cut off by the window.
 #[test]
 fn nothing_overlaps() {
     let mut h = window();
-    for (size, asking) in [(SCREEN, false), (vec2(1040.0, 560.0) / crate::brand::SCALE, false), (SCREEN, true)] {
+    let small = vec2(1040.0, 560.0) / crate::brand::SCALE;
+    for (size, asking, wave) in [(SCREEN, false, false), (small, false, false), (small, false, true), (SCREEN, false, true), (SCREEN, true, false)] {
         h.set_size(size);
+        match (wave, h.state().wave.is_some()) {
+            (true, false) => h.state_mut().edit_chosen(),
+            (false, true) => h.state_mut().close_wave(),
+            _ => {}
+        }
         h.run_steps(3);
         if asking {
             click_on(&mut h, "Export");
