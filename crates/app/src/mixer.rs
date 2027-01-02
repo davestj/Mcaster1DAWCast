@@ -29,6 +29,10 @@ pub struct Mixer {
     /// The strip that is to get another plugin.
     pub picking: Option<u64>,
     search: String,
+    /// Only plugins of this maker, for this purpose and in this format.
+    maker: Option<String>,
+    kind: Option<&'static str>,
+    format: Option<PluginFormat>,
     /// The strip whose name is being typed.
     renaming: Option<u64>,
 }
@@ -98,7 +102,7 @@ impl App {
 
     /// Our own effects, then everything installed.
     pub fn available(&self) -> Vec<Found> {
-        let ours = mc1::ALL.iter().map(|a| Found { format: PluginFormat::Mc1, id: a.id.into(), maker: "Mcaster1".into(), name: a.name.into(), instrument: false });
+        let ours = mc1::all().map(|a| Found { format: PluginFormat::Mc1, id: a.id.into(), maker: "Mcaster1".into(), name: a.name.into(), instrument: false, kind: a.kind.name() });
         ours.chain(self.plugins().iter().cloned()).collect()
     }
 
@@ -115,26 +119,48 @@ impl App {
         let all = self.available();
         let (mut open, mut add) = (true, None);
         egui::Window::new(format!("Add an effect to {place}")).id(egui::Id::unique("picker")).open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-            ui.set_width(430.0);
-            let r = ui.add(egui::TextEdit::singleline(&mut self.mixer.search).hint_text("Search by name or maker").desired_width(f32::INFINITY));
+            ui.set_width(560.0);
+            let m = &mut self.mixer;
+            let r = ui.add(egui::TextEdit::singleline(&mut m.search).hint_text("Search by name, maker or type").desired_width(f32::INFINITY));
             brand::name(ui, &r, "Search plugins");
-            let q = self.mixer.search.to_lowercase();
-            let fits: Vec<&Found> = all.iter().filter(|f| format!("{} {}", f.name, f.maker).to_lowercase().contains(&q)).collect();
+            let q = m.search.to_lowercase();
+            let said = |f: &Found| q.split_whitespace().all(|w| format!("{} {} {}", f.name, f.maker, f.kind).to_lowercase().contains(w));
+            let of = |f: &Found, maker: bool, kind: bool, format: bool| said(f) && (!maker || m.maker.as_ref().is_none_or(|x| *x == f.maker)) && (!kind || m.kind.is_none_or(|x| x == f.kind)) && (!format || m.format.is_none_or(|x| x == f.format));
+            let fits: Vec<&Found> = all.iter().filter(|f| of(f, true, true, true)).collect();
+            // Each list shows what the other two leave, so no choice is empty.
+            let count = |names: &mut dyn Iterator<Item = String>| { let mut all = std::collections::BTreeMap::new(); names.for_each(|n| *all.entry(n).or_insert(0) += 1); all };
+            let makers = count(&mut all.iter().filter(|f| of(f, false, true, true)).map(|f| f.maker.clone()));
+            let kinds = count(&mut all.iter().filter(|f| of(f, true, false, true)).map(|f| f.kind.into()));
+            let formats = count(&mut all.iter().filter(|f| of(f, true, true, false)).map(|f| format_name(f.format).into()));
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if let Some(n) = filter(ui, "Maker", "All makers", m.maker.as_deref(), &makers, 190.0) { m.maker = n }
+                if let Some(n) = filter(ui, "Type", "All types", m.kind, &kinds, 130.0) { m.kind = n.and_then(|n| all.iter().find(|f| f.kind == n)).map(|f| f.kind) }
+                if let Some(n) = filter(ui, "Format", "All formats", m.format.map(format_name), &formats, 100.0) { m.format = n.and_then(|n| all.iter().find(|f| format_name(f.format) == n)).map(|f| f.format) }
+                let set = m.maker.is_some() || m.kind.is_some() || m.format.is_some() || !m.search.is_empty();
+                if ui.add_enabled(set, egui::Button::new("Show all")).on_hover_text("Forget the search and the three choices").clicked() {
+                    (m.maker, m.kind, m.format) = (None, None, None);
+                    m.search.clear();
+                }
+            });
             ui.add_space(4.0);
             egui::ScrollArea::vertical().auto_shrink(false).max_height(330.0).show_rows(ui, 26.0, fits.len(), |ui, seen| {
                 for f in &fits[seen] {
-                    let (kind, ours) = match f.format { PluginFormat::Au => ("AU", false), PluginFormat::Vst3 => ("VST3", false), PluginFormat::Mc1 => ("built in", true) };
-                    let tip = mc1::find(&f.id).map_or_else(|| format!("{} by {}, {kind}", f.name, f.maker), |a| a.about.into());
-                    let text = if ours { brand::heading(&f.name, 13.0).color(brand::CORP_BLUE) } else { egui::RichText::new(format!("{}  {kind}", f.name)) };
-                    if ui.add_sized([ui.available_width(), 26.0], egui::Button::new(text).truncate()).on_hover_text(tip).clicked() {
-                        add = Some((*f).clone());
-                    }
+                    let ours = f.format == PluginFormat::Mc1;
+                    let tip = mc1::find(&f.id).map_or_else(|| format!("{} by {}, {}", f.name, f.maker, format_name(f.format)), |a| a.about.into());
+                    let name = if ours { brand::heading(&f.name, 13.0).color(brand::CORP_BLUE) } else { egui::RichText::new(&f.name) };
+                    let more = egui::RichText::new(if ours { f.kind.into() } else { format!("{}  {}", f.kind, format_name(f.format)) }).color(brand::MUTED).size(11.0);
+                    let b = egui::Button::new(name).right_text(more).truncate();
+                    let r = ui.add_sized([ui.available_width(), 26.0], b).on_hover_text(tip);
+                    brand::name(ui, &r, &f.name);
+                    if r.clicked() { add = Some((*f).clone()) }
                 }
             });
+            if fits.is_empty() && !self.searching() { ui.label("No effect fits all of these. Show all brings them back."); }
             if self.searching() {
                 ui.horizontal(|ui| { ui.spinner(); ui.label("Looking for more on this computer"); });
             } else {
-                ui.label(egui::RichText::new(format!("{} effects", all.len())).color(brand::MUTED));
+                ui.label(egui::RichText::new(if fits.len() == all.len() { format!("{} effects", all.len()) } else { format!("{} of {} effects", fits.len(), all.len()) }).color(brand::MUTED));
             }
         });
         if !open { self.mixer.picking = None }
@@ -142,6 +168,24 @@ impl App {
             self.add_plugin(strip, &f);
         }
     }
+}
+
+fn format_name(f: PluginFormat) -> &'static str {
+    match f { PluginFormat::Au => "AU", PluginFormat::Vst3 => "VST3", PluginFormat::Mc1 => "Built in" }
+}
+
+/// A list of names with how many there are of each. `Some` if something else was chosen; that is `None` for all.
+fn filter(ui: &mut Ui, name: &str, every: &str, now: Option<&str>, all: &std::collections::BTreeMap<String, usize>, width: f32) -> Option<Option<String>> {
+    let mut new = None;
+    let r = egui::ComboBox::from_id_salt(name).width(width).truncate().selected_text(now.unwrap_or(every)).height(300.0).show_ui(ui, |ui| {
+        if ui.selectable_label(now.is_none(), every).clicked() { new = Some(None) }
+        for (n, count) in all {
+            if ui.selectable_label(now == Some(n), format!("{n}  ({count})")).clicked() { new = Some(Some(n.clone())) }
+        }
+    });
+    brand::name(ui, &r.response, name);
+    r.response.on_hover_text(format!("Show only one {}", name.to_lowercase()));
+    new
 }
 
 /// The plugins of a strip, one below the other.

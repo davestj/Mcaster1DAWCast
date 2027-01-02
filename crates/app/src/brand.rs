@@ -33,6 +33,38 @@ pub const LIGHT: Color32 = Color32::from_rgb(0xf8, 0xfa, 0xfc);
 pub const ACCENT_BG: Color32 = Color32::from_rgb(0xf1, 0xf5, 0xf9);
 pub const BORDER: Color32 = Color32::from_rgb(0xcb, 0xd5, 0xe1);
 
+/// The front of an effect, after the devices and windows they come from. `ink` is for text, `accent` for lights as well as text.
+#[derive(Clone, Copy)]
+pub struct Plate {
+    pub face: Color32,
+    pub ink: Color32,
+    pub accent: Color32,
+}
+
+const fn rgb(c: u32) -> Color32 {
+    Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
+}
+const fn plate(face: u32, ink: u32, accent: u32) -> Plate {
+    Plate { face: rgb(face), ink: rgb(ink), accent: rgb(accent) }
+}
+
+pub const OURS: Plate = plate(0x102a4d, 0xe2e8f0, 0xffc42e);
+pub const BLACK: Plate = plate(0x1b1b1e, 0xececec, 0xffcc00);
+pub const SILVER: Plate = plate(0xa9b0ba, 0x10161f, 0x0d3a73);
+pub const DEEP_BLUE: Plate = plate(0x12203c, 0xdfe8f4, 0x00ccff);
+pub const PURPLE: Plate = plate(0x21183a, 0xe8e2f6, 0xb48cff);
+pub const SEA: Plate = plate(0x17203a, 0xdde8f4, 0x00d4aa);
+pub const BROWN: Plate = plate(0x33241b, 0xf0e2cd, 0xe0ac55);
+pub const MIDNIGHT: Plate = plate(0x141d3a, 0xdde5f5, 0x6ab5e9);
+pub const STEEL: Plate = plate(0x1a2431, 0xd6e2ee, 0xe2bf4c);
+pub const AMBER: Plate = plate(0x12203a, 0xd6e4f0, 0xffb020);
+pub const GRAPHITE: Plate = plate(0x202022, 0xe8e8e8, 0x2fd0ff);
+#[cfg(test)]
+const PLATES: [Plate; 11] = [OURS, BLACK, SILVER, DEEP_BLUE, PURPLE, SEA, BROWN, MIDNIGHT, STEEL, AMBER, GRAPHITE];
+/// The window of a needle, and its needle.
+pub const PAPER: Color32 = rgb(0xf3e6c4);
+pub const NEEDLE: Color32 = rgb(0x1c1410);
+
 pub fn heading(text: &str, size: f32) -> RichText {
     RichText::new(text).size(size).variation(b"wght", 800.0)
 }
@@ -90,6 +122,16 @@ mod tests {
             if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
         };
         0.2126 * part(c.r()) + 0.7152 * part(c.g()) + 0.0722 * part(c.b())
+    }
+
+    #[test]
+    fn effects_can_be_read() {
+        for p in PLATES {
+            for (text, least) in [(p.ink, 7.0), (p.accent, 4.5)] {
+                let (a, b) = (light(text).max(light(p.face)), light(text).min(light(p.face)));
+                assert!((a + 0.05) / (b + 0.05) >= least, "{text:?} on {:?}: {}", p.face, (a + 0.05) / (b + 0.05));
+            }
+        }
     }
 
     #[test]

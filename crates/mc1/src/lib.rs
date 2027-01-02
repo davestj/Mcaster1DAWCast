@@ -9,6 +9,7 @@ mod limiter;
 mod pitch;
 mod rack;
 mod rooms;
+mod see;
 mod shine;
 mod spectral;
 mod studio;
@@ -17,6 +18,7 @@ mod voice;
 
 pub use compressor::reduction;
 pub use equalizer::response;
+pub use see::{answer, tail, wave};
 
 /// An effect for stereo sound. It never allocates, locks or panics while processing.
 pub trait Effect: Send {
@@ -78,6 +80,24 @@ pub enum Kind {
     Restoration,
     Reverb,
     Studio,
+}
+
+impl Kind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Analyzer => "Analyzer",
+            Self::Channel => "Channel strip",
+            Self::Creative => "Creative",
+            Self::Delay => "Delay",
+            Self::Dynamics => "Dynamics",
+            Self::Enhancer => "Enhancer",
+            Self::Equalizer => "Equalizer",
+            Self::Pitch => "Pitch",
+            Self::Restoration => "Restoration",
+            Self::Reverb => "Reverb",
+            Self::Studio => "Studio",
+        }
+    }
 }
 
 impl Unit {

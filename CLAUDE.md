@@ -3,14 +3,15 @@
 Digital audio workstation in Rust. Plan and decisions: `docs/PLAN.md`. Notes that don't belong in this public repo: `docs/NOTES.local.md`.
 The C++ app in `../Mcaster1DAWCast_OLD` is a read-only reference and holds the old history. Never push from there.
 
-## State: phase 3 done, 2.0.8-alpha
+## State: phase 3 done, 2.0.9-alpha
 
 Works: files on tracks (WAV, AIFF, FLAC, MP3, M4A, Ogg Vorbis and Opus), moving, splitting, trimming, fades, undo, volume, pan,
 mute, solo, recording while the rest plays, choice of devices, mixer with buses and sends, AU and VST3 on tracks, buses and the master, projects, recovery after a crash, export
 as WAV, AIFF, FLAC, ALAC, MP3, M4A, Opus, Vorbis and AAC with tags and cover.
 Wave editor: select, cut, copy, paste, delete, silence, normalize, gain, fades, reverse, DC offset, ends to zero crossings, hearing only the clip,
 spectrum with changes to only some frequencies, marks and regions, a file of each region, many files at once, loudness and true peak.
-MC1 effects so far: equalizer, compressor, limiter, built in only, not yet as VST3 or AU. A change of plugins or buses restarts playing.
+MC1 effects: all 45 in Rust, built into the program on all systems, each with a 3D front and a test of its job (`mc1/tests/jobs.rs`); not yet as VST3 or AU. Bleed Suppressor and Stinger Bed listen to another track (`Insert.key`).
+The list of plugins filters by maker, type and format; types of installed ones are told from what they say or their names (`find::kind`). A change of plugins or buses restarts playing.
 Automation of faders, pans, sends, our effects and AU/VST3 parameters. Lines stay where they are when clips move; no curves, only straight lines.
 Open: LANDR audibly mastering a song (needs the license key entered). Of phase 1: long recordings (later, with an external drive), whether a take lands exactly on the beat (needs a cable or a person).
 Limits for now: every edit renders the whole file again, in the window's thread; whole files are kept in memory; projects are always 48 kHz; exported WAV and M4A end at 4 GB.
@@ -23,6 +24,7 @@ Limits for now: every edit renders the whole file again, in the window's thread;
     cargo build --release
     B=target/release/mcaster1dawcast
     $B song.wav --plugin aufx:Mstr:LNDR --render out.wav          # export without a window; check with ffprobe
+    $B --effects                                                  # do all MC1 effects run in this program?
     $B song.wav --play 12 --shot out.png --size 1147x667          # silent; counts missing frames, saves a picture
 
     DAWCAST_HOME=/tmp/x $B a.wav --input "Loopback Audio" --record 8 --shot out.png    # never the user's settings or microphone
@@ -42,7 +44,9 @@ Limits for now: every edit renders the whole file again, in the window's thread;
 - `engine/src/spectrum.rs`: picture of frequencies and changes to a band; `app/src/spectrum.rs` shows it. `batch.rs` in both: many files.
 - `core`: project and undo. `engine`: decoding, mixing, playing, export; playing and export share `desk.rs`, the mixer.
 - `mc1`: our own effects, without knowledge of the program. Values are a list in `Insert.state`; new parameters only at its end.
-  `app/src/mixer.rs` has the strips and the choice of plugins, `app/src/effects.rs` the windows of our effects.
+  `app/src/mixer.rs` has the strips and the choice of plugins, `app/src/effects.rs` the windows of our effects, `panels.rs` their fronts
+  (`look` says plate, knobs and display of each; pictures are measured with `mc1::answer`, `tail` and `wave`).
+  In `mc1`, `kit.rs` has what effects share, `all()` lists them. `Warm` keeps highs; don't mix bands that were delayed differently.
 - `core/src/automation.rs`: lines of points (`Control`, `Lane`); `desk.rs` follows them every 64 frames, plugins in other processes every block;
   `app/src/automate.rs` draws and writes them. Move a control through `App::steer` and read it with `App::now`, never directly.
 - `host`, `audio`: copied from Mcaster1MovieMate on 2027-01-01. `engine/src/resample.rs` is from Mcaster1DSPEncoder2, the decoder from

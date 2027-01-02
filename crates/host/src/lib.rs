@@ -37,6 +37,8 @@ pub struct Found {
     pub name: String,
     /// It plays notes; otherwise it is an effect.
     pub instrument: bool,
+    /// What it is for, such as "Reverb", as far as it can be told.
+    pub kind: &'static str,
 }
 
 /// To be called first thing in `main`: when started as a plugin host, it never returns.

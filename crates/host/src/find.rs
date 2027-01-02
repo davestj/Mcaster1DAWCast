@@ -156,7 +156,7 @@ fn describe(root: &Path, path: &Path, asked: Option<&Card>) -> Vec<Found> {
     // Makers often have a folder of their own.
     let below: Vec<_> = path.strip_prefix(root).unwrap_or(path).components().collect();
     let mut maker = if below.len() > 1 { below[0].as_os_str().to_string_lossy().into_owned() } else { "Other".into() };
-    let mut instrument = false;
+    let (mut instrument, mut kinds) = (false, Vec::new());
     if let Some(card) = info(path).or_else(|| asked.cloned()).filter(|c| !c.classes.is_empty()) {
         if !card.maker.is_empty() {
             maker = card.maker;
@@ -168,7 +168,7 @@ fn describe(root: &Path, path: &Path, asked: Option<&Card>) -> Vec<Found> {
             let one = |c: &Class| {
                 let id = format!("{id}|{}", c.id);
                 split_id(&id).1.filter(|_| !c.name.is_empty())?; // or it could not be found again
-                Some(Found { format: Format::Vst3, id, maker: maker.clone(), name: c.name.clone(), instrument: is(c, "Instrument") })
+                Some(Found { format: Format::Vst3, id, maker: maker.clone(), name: c.name.clone(), instrument: is(c, "Instrument"), kind: kind(&c.name, &c.kinds) })
             };
             return fits.filter_map(one).collect();
         };
@@ -176,11 +176,47 @@ fn describe(root: &Path, path: &Path, asked: Option<&Card>) -> Vec<Found> {
             name.clone_from(&c.name);
         }
         instrument = is(c, "Instrument");
+        kinds.clone_from(&c.kinds);
     } else if let Some(rest) = name.strip_prefix("uaudio_") {
         name = rest.replace('_', " ");
         maker = "Universal Audio (UADx)".into();
     }
-    vec![Found { format: Format::Vst3, id, maker, name, instrument }]
+    vec![Found { format: Format::Vst3, id, maker, instrument, kind: kind(&name, &kinds), name }]
+}
+
+/// Of an effect, from what it says it is, or else from words in its name.
+pub fn kind(name: &str, kinds: &[String]) -> &'static str {
+    const SAID: [(&str, &str); 17] = [
+        ("Analyzer", "Analyzer"), ("Channel Strip", "Channel strip"), ("Mastering", "Mastering"), ("Reverb", "Reverb"), ("Delay", "Delay"), ("EQ", "Equalizer"), ("Filter", "Equalizer"),
+        ("Dynamics", "Dynamics"), ("Pitch Shift", "Pitch"), ("Vocals", "Channel strip"), ("Distortion", "Saturation"), ("Modulation", "Modulation"), ("Restoration", "Restoration"),
+        ("Microphone", "Channel strip"), ("Spatial", "Spatial"), ("Surround", "Spatial"), ("Instrument", "Instrument"),
+    ];
+    // Words that say most come first. Short ones have to stand alone.
+    const WORDS: [(&str, &[&str]); 18] = [
+        ("Dynamics", &["compressor", "limiter", "gate", "expander"]),
+        ("Studio", &["studios", "hemisphere", "mic collection"]),
+        ("Saturation", &["guitar studio", "vibe analog"]),
+        ("Instrument", &["electra", "opal", "minimoog", "polymax", "ravel", "anthem", "waterfall b3", "synth", "piano"]),
+        ("Analyzer", &["analy", "scope", "tuner", "meter", "loudness", "key finder"]),
+        ("Mastering", &["mastering"]),
+        ("Channel strip", &["channel strip", "preamp", "console", "610", "api vision", "ssl", "neve 1073", "century", "voxbox", "avalon", "helios", "6176", "vocal suite"]),
+        ("Restoration", &["denois", "de-nois", "declick", "de-click", "repair", "restor", "voice isolation", "soundisolation"]),
+        ("Reverb", &["reverb", "plate", "chamber", "224", "480", "emt", "room", "hall", "verb", "capitol"]),
+        ("Delay", &["delay", "echo", "galaxy"]),
+        ("Equalizer", &["eq", "equal", "pultec", "passive", "filter", "pass", "shelf", "bandpass", "comb"]),
+        ("Dynamics", &["compress", "limit", "gate", "expand", "1176", "la-2a", "la-3a", "la2a", "la3a", "fairchild", "distressor", "dbx", "175", "176", "2500", "la-2", "dynamic", "mu", "multiband", "leveler", "ducker", "transient", "agc", "maxim", "peak", "bus comp"]),
+        ("Modulation", &["chorus", "flanger", "phaser", "tremolo", "rotary", "vibrato", "ringmod", "ring mod", "modulat", "autopan", "dimension", "brigade", "freqshift"]),
+        ("Pitch", &["pitch", "tune", "harmon", "octav", "vocoder", "timepitch"]),
+        ("Saturation", &["studer", "ampex", "tape", "amp", "saturat", "wavefold", "bitfun", "distort", "overdrive", "fuzz", "drive", "waveshaper", "bitcrush", "lofi", "tube", "oxide", "verve", "ruby", "woodrow", "dream", "lion", "showtime", "anti"]),
+        ("Spatial", &["stereo", "spatial", "panner", "pan", "width", "matrix", "surround", "mixer"]),
+        ("Enhancer", &["excit", "enhanc", "bass"]),
+        ("Creative", &["noise", "speech", "generator", "oscillator"]),
+    ];
+    if let Some((_, k)) = SAID.iter().find(|(s, _)| kinds.iter().any(|k| k == s)) { return k }
+    let name = name.to_lowercase();
+    let alone: Vec<&str> = name.split(|c: char| !c.is_alphanumeric()).collect();
+    let fits = |w: &str| if w.len() < 5 && !w.contains(['-', ' ']) { alone.contains(&w) || alone.iter().any(|a| (w.len() > 2 || w == "eq") && a.ends_with(w) || w.starts_with(|c: char| c.is_ascii_digit()) && a.starts_with(w)) } else { name.contains(w) };
+    WORDS.iter().find(|(_, words)| words.iter().any(|w| fits(w))).map_or("Other", |(k, _)| k)
 }
 
 /// The file, and which of its effects if it names one.
@@ -209,6 +245,16 @@ fn relaxed(text: &str) -> Option<serde_json::Value> {
         out.push(c);
     }
     serde_json::from_str(&out).ok()
+}
+
+#[test]
+fn types_are_told_from_names() {
+    for (name, k) in [
+        ("SSL G Bus Compressor", "Dynamics"), ("UADx Capitol Chambers", "Reverb"), ("UADx Pultec EQP-1A EQ", "Equalizer"), ("AUGraphicEQ", "Equalizer"), ("LANDR Mastering Pro", "Mastering"),
+        ("UADx Studer A800 Tape Recorder", "Saturation"), ("UADx Galaxy Tape Echo", "Delay"), ("UADx LA-2A Tube Compressor", "Dynamics"), ("UADx Ocean Way Studios Deluxe", "Studio"), ("MNotepad", "Other"),
+        ("UADx Dream 65 Reverb Amp", "Reverb"), ("MStereoScope", "Analyzer"), ("UADx Paradise Guitar Studio", "Saturation"), ("AURogerBeep", "Other"),
+    ] { assert_eq!(kind(name, &[]), k, "{name}") }
+    assert_eq!(kind("Anything", &["Fx".into(), "Reverb".into()]), "Reverb");
 }
 
 #[test]

@@ -180,7 +180,7 @@ Each phase ends with something usable and a test that has to pass.
 | 1 | **Basic mode.** Devices, recording, clips, fades, undo, save, recovery, export to every format in section 4 | Every format checked with `ffprobe` and decoded back; one hour of recording without a gap |
 | 2 | **Wave editor.** Section 4, including spectral view and batch | Edits are exact to the sample; a 2-hour file scrolls smoothly |
 | 3 | **Pro mode: mixer and plugins.** (done in 2.0.8; a session with LANDR, UA and Melda together is still to be tried) Buses, sends, automation, delay compensation, all installed AU and VST3 | A session with LANDR, UA and Melda plugins sounds the same exported as played; a crashed plugin does not stop playback |
-| 4 | **MC1 plugins.** Port all 44, fix section 2, presets, hero windows, VST3 then AU | Each matches the C++ version or the difference is intended; they load in Reaper, and the AUs pass `auval` |
+| 4 | **MC1 plugins.** All 45 are in the program since 2.0.9, with faults fixed; VST3 and AU are open. Port all 44, fix section 2, presets, hero windows, VST3 then AU | Each matches the C++ version or the difference is intended; they load in Reaper, and the AUs pass `auval` |
 | 5 | **Loops and MIDI.** Tempo grid, stretch, pitch, loop painting, piano roll, instruments | Loops stay in time for 10 minutes across tempo changes |
 | 6 | **Podcaster mode.** Soundboard, ducking, chapters, loudness, live through DSPEncoder2 | A real episode at -16 LUFS with chapters; a stream from a local DNAS plays in `ffplay` |
 | 7 | **Release.** Help, signed and notarized Mac installer, update check; then Windows and Linux | Installs and works on a clean Mac |

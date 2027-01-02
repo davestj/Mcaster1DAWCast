@@ -163,8 +163,12 @@ pub struct Warm {
 }
 
 impl Warm {
-    /// `lean` moves the middle, which adds even harmonics. Quiet sound keeps its level.
+    /// `lean` moves the middle, which adds even harmonics. Quiet sound stays exactly as it was, also the highs.
     pub fn run(&mut self, side: usize, x: f32, drive: f32, lean: f32) -> f32 {
+        x + self.adds(side, x, drive, lean)
+    }
+
+    fn bent(&mut self, side: usize, x: f32, drive: f32, lean: f32) -> f32 {
         let (drive, lean) = (f64::from(drive.max(1e-3)), f64::from(lean));
         let x = f64::from(x) * drive + lean;
         let old = std::mem::replace(&mut self.past[side], x);
@@ -178,9 +182,9 @@ impl Warm {
     /// Only what the distortion adds. Quiet sound gives nothing, so it can be added to the sound as it was.
     pub fn adds(&mut self, side: usize, x: f32, drive: f32, lean: f32) -> f32 {
         let old = self.past[side];
-        let y = self.run(side, x, drive, lean);
+        let y = self.bent(side, x, drive, lean);
         let (d, lean) = (f64::from(drive.max(1e-3)), f64::from(lean));
-        // `run` is half a frame late, and so is the middle between two frames.
+        // `bent` is half a frame late, and so is the middle between two frames.
         y - ((old + self.past[side]) * 0.5 - lean) as f32 / d as f32
     }
 

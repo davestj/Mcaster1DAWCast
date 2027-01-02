@@ -207,3 +207,33 @@ fn effects_follow_their_lines_and_an_export_does_too() {
     std::fs::remove_file(&file).unwrap();
     assert!(back.frames.as_flattened() == out, "an export is what was played");
 }
+
+/// Music steps back while another track talks, also when it comes later through the effects before.
+#[test]
+fn one_track_makes_another_step_back() {
+    let (mut p, mut sounds) = (Project::default(), Sounds::new());
+    let second = 48_000usize;
+    for (name, sound) in [
+        ("music", (0..second * 8).map(|i| [(i as f32 * 0.05).sin() * 0.5; 2]).collect::<Vec<_>>()),
+        ("voice", (0..second * 8).map(|i| [if (second * 2..second * 4).contains(&i) { (i as f32 * 0.02).sin() * 0.4 } else { 0.0 }; 2]).collect()),
+    ] {
+        p.add_file(std::path::Path::new(name), sound.len() as u64, 0);
+        sounds.insert(std::path::Path::new(name).into(), std::sync::Arc::new(dawcast_engine::Sound::new(sound)));
+    }
+    let (music, voice) = (p.tracks[0].id, p.tracks[1].id);
+    p.add_plugin(music, Mc1, LIMITER, "L").unwrap();
+    p.add_plugin(music, Mc1, "mc1.podcast.stinger", "Bed").unwrap();
+    // Only the music is to be heard here, but its key still is the voice.
+    p.tracks[1].gain = -200.0;
+    let loud = |p: &Project| {
+        let mut desk = dawcast_engine::Desk::new(p, &Default::default()).unwrap();
+        let mut all = vec![0.0; second * 16];
+        for (n, part) in all.chunks_mut(1_024).enumerate() { desk.run(p, &sounds, n as u64 * 512, part).unwrap() }
+        [1.5, 3.5, 7.5].map(|s| all[(s * 96_000.0) as usize..][..9_600].iter().fold(0.0f32, |m, v| m.max(v.abs())))
+    };
+    let without = loud(&p);
+    assert!((without[0] - without[1]).abs() < 0.01, "nobody talks: {without:?}");
+    p.tracks[0].inserts[1].key = Some(voice);
+    let with = loud(&p);
+    assert!(with[1] < with[0] * 0.2 && (with[2] - with[0]).abs() < 0.02, "steps back and returns: {with:?}");
+}

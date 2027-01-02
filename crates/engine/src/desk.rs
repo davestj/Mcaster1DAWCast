@@ -17,6 +17,8 @@ use crate::{Rack, Sounds};
 pub struct Meters {
     /// Left and right of tracks and buses, and how much our own effects turn down, all by id.
     all: HashMap<u64, [AtomicU32; 2]>,
+    /// What our own effects show in their windows.
+    seen: HashMap<u64, [AtomicU32; 16]>,
 }
 
 impl Meters {
@@ -25,6 +27,12 @@ impl Meters {
             // The bits of positive numbers are in the same order as the numbers.
             m.iter().zip(values).for_each(|(m, v)| { m.fetch_max(v.max(0.0).to_bits(), Relaxed); });
         }
+    }
+
+    /// What an effect of our own saw last, such as notes.
+    pub fn seen(&self, id: u64) -> [f32; 16] {
+        let all = self.seen.get(&id);
+        std::array::from_fn(|n| all.map_or(0.0, |s| f32::from_bits(s[n].load(Relaxed))))
     }
 
     /// Peaks of a track or bus; or first how much an effect turned down, in decibels.
@@ -115,7 +123,8 @@ impl Desk {
             .chain(p.buses.iter().map(|b| strip(b.id, buses - late(&b.inserts))))
             .chain([strip(MASTER, 0)]).collect();
         let all = p.tracks.iter().map(|t| t.id).chain(p.buses.iter().map(|b| b.id)).chain(p.inserts().map(|i| i.id));
-        let meters = Arc::new(Meters { all: all.map(|id| (id, Default::default())).collect() });
+        let ours = p.inserts().filter(|i| i.format == PluginFormat::Mc1);
+        let meters = Arc::new(Meters { all: all.map(|id| (id, Default::default())).collect(), seen: ours.map(|i| (i.id, Default::default())).collect() });
         let late = (tracks + buses + late(&p.master)) as u64;
         Ok(Self { units, strips, direct: Delay::new(buses), sends: HashMap::new(), stages: [tracks as u64, (tracks + buses) as u64], late, meters })
     }
@@ -141,7 +150,7 @@ impl Desk {
         for t in &p.tracks {
             block.fill(0.0);
             clips(t, sounds, from, &mut block);
-            self.chain(p, &t.inserts, from as i64, at, &mut block, &mut problem);
+            self.chain(p, sounds, &t.inserts, from as i64, at, &mut block, &mut problem);
             let here = from as i64 - self.stages[0] as i64;
             self.fade(p, t.id, (p.heard(t), t.gain, t.pan), here, &mut block);
             for s in &t.sends {
@@ -158,17 +167,18 @@ impl Desk {
         self.direct.run(out);
         for b in &p.buses {
             let Some(mut sound) = buses.remove(&b.id) else { continue };
-            self.chain(p, &b.inserts, from as i64 - self.stages[0] as i64, at, &mut sound, &mut problem);
+            self.chain(p, sounds, &b.inserts, from as i64 - self.stages[0] as i64, at, &mut sound, &mut problem);
             self.fade(p, b.id, (!b.mute, b.gain, b.pan), from as i64 - self.stages[1] as i64, &mut sound);
             out.iter_mut().zip(&sound).for_each(|(o, s)| *o += s);
         }
-        self.chain(p, &p.master, from as i64 - self.stages[1] as i64, at, out, &mut problem);
+        self.chain(p, sounds, &p.master, from as i64 - self.stages[1] as i64, at, out, &mut problem);
         self.fade(p, MASTER, (true, p.master_gain, 0.0), from as i64 - self.late as i64, out);
         problem.map_or(Ok(()), |name| Err(anyhow!("{name} isn't working, so it is passed by")))
     }
 
     /// `here` is the place in the song of the first frame that goes in.
-    fn chain(&mut self, p: &Project, chain: &[Insert], mut here: i64, at: Moment, sound: &mut [f32], problem: &mut Option<String>) {
+    #[allow(clippy::too_many_arguments)]
+    fn chain(&mut self, p: &Project, sounds: &Sounds, chain: &[Insert], mut here: i64, at: Moment, sound: &mut [f32], problem: &mut Option<String>) {
         for i in chain {
             let Some(unit) = self.units.get_mut(&i.id) else {
                 if !i.bypass { problem.get_or_insert(i.name.clone()); }
@@ -190,6 +200,15 @@ impl Desk {
                     effect.set(values);
                     let steps = if moving().next().is_some() { STEP * 2 } else { sound.len().max(1) };
                     let mut now = values.clone();
+                    let listens = i.key.filter(|_| about.keyed.is_some());
+                    let key = listens.and_then(|k| p.tracks.iter().find(|t| t.id == k)).filter(|t| p.heard(t)).map(|t| {
+                        let mut key = vec![0.0; sound.len()];
+                        // The effect may be behind others, so it works on sound from a little earlier.
+                        let early = (-here).clamp(0, sound.len() as i64 / 2) as usize;
+                        clips(t, sounds, here.max(0) as u64, &mut key[early * 2..]);
+                        key
+                    });
+                    let key = key.as_deref().unwrap_or_default();
                     for (n, part) in sound.chunks_mut(steps).enumerate() {
                         for (id, lane) in moving() {
                             if let (Some(v), Some(p)) = (now.get_mut(id as usize), about.params.get(id as usize)) {
@@ -198,7 +217,12 @@ impl Desk {
                         }
                         if steps == STEP * 2 { effect.set(&now) }
                         if new && n == 0 { effect.reset() }
-                        effect.process(part);
+                        effect.place(here + (n * steps / 2) as i64);
+                        let first = (n * steps).min(key.len());
+                        effect.process_keyed(part, &key[first..(first + part.len()).min(key.len())]);
+                    }
+                    if let Some(all) = self.meters.seen.get(&i.id) {
+                        all.iter().zip(effect.sees()).for_each(|(a, v)| a.store(v.to_bits(), Relaxed));
                     }
                     self.meters.note(i.id, [if i.bypass { 0.0 } else { effect.reduction() }, 0.0]);
                     true

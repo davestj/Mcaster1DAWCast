@@ -9,6 +9,7 @@ mod controls;
 mod effects;
 mod keep;
 mod mixer;
+mod panels;
 mod record;
 mod spectrum;
 #[cfg(test)]
@@ -54,6 +55,8 @@ pub struct Options {
     /// Start in the mixer, with the windows of our own effects open that are on these places of the project's list.
     pub mixer: bool,
     pub effects: Vec<usize>,
+    /// Start with the list of plugins for the master.
+    pub pick: bool,
     /// Show all lines of automation.
     pub lines: bool,
     /// Show its frequencies.
@@ -65,6 +68,17 @@ pub struct Options {
     pub title: Option<String>,
     pub cover: Option<PathBuf>,
     pub size: Option<[f32; 2]>,
+}
+
+/// Sound goes through it and comes out as sound.
+fn works(about: &mc1::About) -> bool {
+    let mut e = (about.new)(48_000.0);
+    e.set(&about.complete(&[]));
+    e.reset();
+    let mut sound: Vec<f32> = (0..96_000).map(|i| ((i / 2) as f32 * 0.03).sin() * 0.3).collect();
+    sound.chunks_mut(1_024).for_each(|s| e.process(s));
+    let loud = sound[48_000..].iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    sound.iter().all(|v| v.is_finite()) && loud > 0.01
 }
 
 fn options() -> Result<Options> {
@@ -87,10 +101,22 @@ fn options() -> Result<Options> {
                 println!("Mcaster1DAWCast {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
             }
+            "--effects" => {
+                // For packages: are all of our effects in this program, and do they run here?
+                let silent: Vec<&str> = mc1::all().filter(|a| !works(a)).map(|a| a.id).collect();
+                mc1::all().for_each(|a| println!("{}", a.name));
+                println!("{} MC1 effects, {} of them don't work {silent:?}", mc1::all().count(), silent.len());
+                std::process::exit(i32::from(!silent.is_empty()));
+            }
+            "--plugins" => {
+                dawcast_host::list(None).iter().filter(|f| !f.instrument).for_each(|f| println!("{} | {} | {}", f.kind, f.maker, f.name));
+                std::process::exit(0);
+            }
             "--lossless" => o.lossless = true,
             "--ask" => o.ask = true,
             "--edit" => o.edit = true,
             "--mixer" => o.mixer = true,
+            "--pick" => o.pick = true,
             "--lines" => o.lines = true,
             "--effect" => o.effects.push(next()?.parse()?),
             "--spectrum" => (o.edit, o.spectrum) = (true, true),
@@ -195,8 +221,10 @@ fn main() -> Result<()> {
             let ours: Vec<u64> = project.inserts().map(|i| i.id).collect();
             let lines = if o.lines { project.automation.iter().map(|l| l.control).collect() } else { Vec::new() };
             let (mixer, effects) = (o.mixer, o.effects.iter().filter_map(|n| ours.get(*n).copied()).collect());
+            let pick = o.pick.then_some(MASTER);
             let mut app = app::App::new(o, project, sounds);
             (app.mixer.open, app.mixer.effects) = (mixer, effects);
+            app.mixer.picking = pick;
             lines.into_iter().for_each(|c| app.show_line(c));
             if edit {
                 app.edit_chosen();

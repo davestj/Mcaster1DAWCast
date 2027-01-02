@@ -149,6 +149,9 @@ pub struct Insert {
     pub plugin: String,
     pub name: String,
     pub bypass: bool,
+    /// The track it listens to, if it can, such as the voice that makes music step back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<u64>,
     /// All its settings, in base 64; empty for the ones it starts with. Of our own effects, a list of values.
     pub state: String,
 }
@@ -217,7 +220,7 @@ impl Project {
     /// At the end of the chain of a strip. `None` if there is no such strip.
     pub fn add_plugin(&mut self, strip: u64, format: PluginFormat, plugin: &str, name: &str) -> Option<u64> {
         let id = self.id();
-        self.chain_mut(strip)?.push(Insert { id, format, plugin: plugin.into(), name: name.into(), bypass: false, state: String::new() });
+        self.chain_mut(strip)?.push(Insert { id, format, plugin: plugin.into(), name: name.into(), bypass: false, key: None, state: String::new() });
         Some(id)
     }
 

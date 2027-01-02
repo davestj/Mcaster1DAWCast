@@ -9,9 +9,11 @@ A digital audio workstation in Rust: multitrack, loops, wave editing and masteri
   with tags, cover and a loudness target.
 - **Wave editor:** double click a clip to cut, paste, normalize, fade, reverse or silence it down to the single sample. Or see its
   frequencies and change only some of them. Marks, regions, a file of each region, and the same steps for many files at once. Your files never change.
-- **MC1 effects, built in:** an equalizer with ten bands, a compressor with gate, and a limiter that looks ahead.
+- **45 MC1 effects, built in on all systems:** equalizers, compressors, tube and console channels, microphones, reverbs, delay, pitch, studios,
+  enhancers and podcast tools, each with its own 3D front. One can make music step back while another track talks.
+- **Plugins are easy to find:** search, or show only one maker, type or format.
 - **Automation:** faders, pans, sends and effects follow lines along the song, drawn by hand or written by moving them while it plays.
-- **Planned:** loops and MIDI, the other MC1 effects, a mode for podcasts, publishing. See
+- **Planned:** loops and MIDI, MC1 effects as plugins for other programs, a mode for podcasts, publishing. See
   [docs/PLAN.md](docs/PLAN.md).
 
 Build: Rust, then `tools/build-codecs.sh` once and `cargo build --release`. `packaging/` makes the installers, on a Mac, for all

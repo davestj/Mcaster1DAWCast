@@ -2,14 +2,17 @@
 //! Windows of our own effects.
 
 use dawcast_core::{Control, PluginFormat};
-use eframe::egui::{self, Align2, FontId, Painter, Rect, Sense, Stroke, Ui, pos2, vec2};
-use mc1::{About, Unit};
+use eframe::egui::{self, Align2, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
+use mc1::About;
 
 use crate::app::App;
-use crate::mixer::{Ask, MOMENTS};
-use crate::{brand, controls};
+use crate::mixer::Ask;
+use crate::panels::{self, Live, Look, WIDTH, control, controls_in_row, history, screen};
+use crate::brand;
 
 const BANDS: usize = 10;
+/// What an effect starts with, if none of its presets is that.
+const NORMAL: &str = "As it starts";
 
 impl App {
     pub fn effect_windows(&mut self, ctx: &egui::Context) {
@@ -28,16 +31,24 @@ impl App {
             let old: Vec<f32> = set.iter().enumerate().map(|(n, v)| if led[n] { about.params[n].value(self.now(Control::Param(id, n as u32))) } else { *v }).collect();
             let (mut values, mut open, mut begins, mut bypass) = (old.clone(), true, false, false);
             let past: Vec<f32> = self.mixer.past.get(&id).into_iter().flatten().copied().collect();
+            let live = Live { past: &past, seen: self.strip_meters().map_or([0.0; 16], |m| m.seen(id)), id };
+            // Other tracks it could listen to.
+            let others: Vec<(u64, String)> = self.project.tracks.iter().filter(|t| t.inserts.iter().all(|i| i.id != id)).map(|t| (t.id, t.name.clone())).collect();
+            let mut key = insert.key.filter(|k| others.iter().any(|o| o.0 == *k));
+            let old_key = key;
             let band = &mut self.mixer.band;
             let place = pos2(60.0 + n as f32 * 30.0, 96.0 + n as f32 * 30.0);
             egui::Window::new(title).id(egui::Id::unique(("effect", id))).open(&mut open).collapsible(false).resizable(false).default_pos(place).show(ctx, |ui| {
-                ui.set_width(660.0);
+                ui.set_width(WIDTH + 28.0);
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new(about.about).color(brand::MUTED));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         bypass = ui.button(if insert.bypass { "Turn on" } else { "Bypass" }).on_hover_text("Hear the sound with or without this effect").clicked();
-                        let is = (0..about.presets.len()).find(|n| about.preset(*n) == old).map_or("Your own", |n| about.presets[n].0);
+                        let is = (0..about.presets.len()).find(|n| about.preset(*n) == old).map_or(if old == about.complete(&[]) { NORMAL } else { "Your own" }, |n| about.presets[n].0);
                         let r = egui::ComboBox::from_id_salt("preset").width(150.0).selected_text(is).show_ui(ui, |ui| {
+                            if (0..about.presets.len()).all(|n| about.preset(n) != about.complete(&[])) && ui.selectable_label(is == NORMAL, NORMAL).clicked() {
+                                (values, begins) = (about.complete(&[]), true);
+                            }
                             for (n, p) in about.presets.iter().enumerate() {
                                 if ui.selectable_label(p.0 == is, p.0).clicked() {
                                     (values, begins) = (about.preset(n), true);
@@ -48,22 +59,38 @@ impl App {
                         r.response.on_hover_text("Settings to start from");
                     });
                 });
+                if let Some(tip) = about.keyed {
+                    ui.horizontal(|ui| {
+                        ui.label("Listens to");
+                        let name = |k: Option<u64>| others.iter().find(|o| Some(o.0) == k).map_or("Nothing", |o| o.1.as_str());
+                        let r = egui::ComboBox::from_id_salt("key").width(220.0).truncate().selected_text(name(key)).show_ui(ui, |ui| {
+                            for k in [None].into_iter().chain(others.iter().map(|o| Some(o.0))) {
+                                ui.selectable_value(&mut key, k, name(k));
+                            }
+                        });
+                        brand::name(ui, &r.response, "Listens to another track");
+                        r.response.on_hover_text(tip);
+                        if key.is_none() && about.id.ends_with("stinger") { ui.label(egui::RichText::new("Choose the track with the voice").color(brand::MUTED)); }
+                    });
+                }
                 ui.add_space(4.0);
-                begins |= match about.id {
-                    "mc1.eq.parametric10" => equalizer(ui, about, &mut values, band),
+                begins |= panels::front(ui, about, &mut values, &live, |ui, look, values| match about.id {
+                    "mc1.eq.parametric10" => Some(equalizer(ui, look, about, values, band)),
                     "mc1.dynamics.compressor" => {
                         ui.horizontal(|ui| {
-                            curve(ui, &values);
-                            history(ui, &past, 448.0);
+                            curve(ui, values, look.plate.accent);
+                            history(ui, &past, WIDTH - 200.0 - 8.0, look.plate.accent);
                         });
-                        knobs(ui, about, 0..about.params.len(), &mut values, 58.0)
+                        Some(controls_in_row(ui, look, about, &[0, 1, 2, 3, 4, 5, 6, 7, 8], values, 56.0, WIDTH / 9.0))
                     }
-                    _ => {
-                        history(ui, &past, 660.0);
-                        knobs(ui, about, 0..about.params.len(), &mut values, 84.0)
-                    }
-                };
+                    _ => None,
+                });
             });
+            if key != old_key {
+                self.remember();
+                self.project.inserts_mut().filter(|i| i.id == id).for_each(|i| i.key = key);
+                self.changed();
+            }
             if begins { self.remember() }
             if values != old {
                 let (mut set, p) = (set, about.params);
@@ -79,44 +106,11 @@ impl App {
     }
 }
 
-/// True if a change begins.
-fn knobs(ui: &mut Ui, about: &About, which: std::ops::Range<usize>, values: &mut [f32], size: f32) -> bool {
-    let (mut begins, count) = (false, which.len());
-    ui.add_space(6.0);
-    let each = ui.available_width() / count as f32;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        for i in which {
-            ui.allocate_ui(vec2(each, size + 42.0), |ui| {
-                ui.set_width(each);
-                ui.vertical_centered(|ui| begins |= knob(ui, about, i, values, size, about.params[i].name));
-            });
-        }
-    });
-    begins
-}
-
-fn knob(ui: &mut Ui, about: &About, i: usize, values: &mut [f32], size: f32, name: &str) -> bool {
-    let p = &about.params[i];
-    let mut at = p.place(values[i]);
-    let shown = p.unit.show(values[i]);
-    let color = match p.unit { Unit::Db => brand::GOLD, Unit::Hz | Unit::Plain => brand::CYAN, _ => brand::BLUE };
-    let t = controls::knob(ui, &mut at, 0.0..=1.0, p.place(p.normal), size, color, name, &format!("{shown}\n{}", p.about));
-    if t.changed {
-        values[i] = if (at - p.place(p.normal)).abs() < 1e-5 { p.normal } else { p.value(at) };
-    }
-    ui.add(egui::Label::new(egui::RichText::new(name).size(11.0)).truncate());
-    ui.label(egui::RichText::new(shown).monospace().size(11.0));
-    t.begins
-}
-
 const HIGHEST: f32 = 24.0;
 
 /// Drag the dots, or turn the knobs below.
-fn equalizer(ui: &mut Ui, about: &About, values: &mut [f32], chosen: &mut usize) -> bool {
-    let (rect, _) = ui.allocate_exact_size(vec2(660.0, 210.0), Sense::hover());
-    let p = ui.painter_at(rect);
-    p.rect_filled(rect, 8.0, brand::SCREEN);
+fn equalizer(ui: &mut Ui, look: &Look, about: &About, values: &mut [f32], chosen: &mut usize) -> bool {
+    let (rect, p) = screen(ui, vec2(WIDTH, 200.0), "What the ten bands do together");
     let inner = rect.shrink2(vec2(14.0, 12.0));
     let x = |hertz: f32| inner.left() + (hertz / 20.0).ln() / 1_000f32.ln() * inner.width();
     let y = |db: f32| inner.center().y - db / HIGHEST * inner.height() * 0.5;
@@ -157,33 +151,24 @@ fn equalizer(ui: &mut Ui, about: &About, values: &mut [f32], chosen: &mut usize)
         r.on_hover_text("Drag to change level and frequency. Double click for 0 dB.");
     }
     let turned = values.to_vec();
-    begins |= knobs(ui, about, 0..BANDS, values, 46.0);
+    begins |= controls_in_row(ui, look, about, &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9], values, 46.0, WIDTH / 10.0);
     if let Some(b) = (0..BANDS).find(|b| turned[*b] != values[*b]) { *chosen = b }
-    ui.separator();
     let b = *chosen;
     ui.horizontal(|ui| {
         ui.add_space(8.0);
         ui.label(brand::heading(&format!("Band {}", b + 1), 15.0));
         let kind = match b { 0 => "changes everything below", 9 => "changes everything above", _ => "changes what is around it" };
-        ui.label(egui::RichText::new(kind).color(brand::MUTED));
+        ui.label(egui::RichText::new(kind).color(look.plate.ink));
         for (i, name) in [(b + BANDS, "Frequency"), (b + 2 * BANDS, "Width")] {
-            ui.allocate_ui(vec2(96.0, 88.0), |ui| ui.vertical_centered(|ui| begins |= knob(ui, about, i, values, 46.0, name)));
+            ui.allocate_ui(vec2(96.0, 88.0), |ui| ui.vertical_centered(|ui| begins |= control(ui, look, about, i, values, 46.0, name)));
         }
     });
     begins
 }
 
-fn screen(ui: &mut Ui, size: egui::Vec2, tip: &str) -> (Rect, Painter) {
-    let (rect, r) = ui.allocate_exact_size(size, Sense::hover());
-    r.on_hover_text(tip);
-    let p = ui.painter_at(rect);
-    p.rect_filled(rect, 8.0, brand::SCREEN);
-    (rect, p)
-}
-
 /// What comes out of a compressor for what goes in.
-fn curve(ui: &mut Ui, v: &[f32]) {
-    let (rect, p) = screen(ui, vec2(204.0, 160.0), "What comes out, upwards, for what goes in, to the right");
+fn curve(ui: &mut Ui, v: &[f32], accent: egui::Color32) {
+    let (rect, p) = screen(ui, vec2(200.0, 160.0), "What comes out, upwards, for what goes in, to the right");
     let at = |i: f32, o: f32| pos2(rect.left() + (i + 60.0) / 60.0 * rect.width(), rect.bottom() - (o + 60.0) / 60.0 * rect.height());
     let line = Stroke::new(1.0, brand::CORP_BLUE.gamma_multiply(0.6));
     p.line_segment([at(-60.0, -60.0), at(0.0, 0.0)], line);
@@ -194,22 +179,5 @@ fn curve(ui: &mut Ui, v: &[f32]) {
         let out = if v[7] > -80.0 && level < v[7] { -90.0 } else { (level - mc1::reduction(level, v[1], v[2], v[5]) + v[6]).min(v[8]) };
         at(into, out)
     }).collect();
-    p.add(egui::Shape::line(points, Stroke::new(2.5, brand::GOLD)));
-}
-
-/// How much it turned down lately.
-fn history(ui: &mut Ui, past: &[f32], width: f32) {
-    let (rect, p) = screen(ui, vec2(width, 160.0), "How much it turned down in the last seconds");
-    let y = |db: f32| rect.top() + 6.0 + (db / 24.0).min(1.0) * (rect.height() - 12.0);
-    for db in [6.0, 12.0, 18.0] {
-        p.hline(rect.x_range(), y(db), Stroke::new(1.0, brand::CORP_BLUE.gamma_multiply(0.45)));
-        p.text(pos2(rect.left() + 4.0, y(db)), Align2::LEFT_BOTTOM, format!("-{db:.0}"), FontId::monospace(10.0), brand::ON_NAVY);
-    }
-    let each = rect.width() / MOMENTS as f32;
-    for (i, v) in past.iter().enumerate() {
-        let x = rect.right() - (past.len() - i) as f32 * each;
-        p.rect_filled(Rect::from_min_max(pos2(x, rect.top() + 4.0), pos2(x + each + 0.3, y(*v))), 0.0, brand::CYAN.gamma_multiply(0.8));
-    }
-    let most = past.iter().rev().take(40).fold(0.0f32, |m, v| m.max(*v));
-    p.text(rect.right_bottom() - vec2(10.0, 8.0), Align2::RIGHT_BOTTOM, format!("{:.1} dB", -most), FontId::monospace(20.0), brand::GOLD);
+    p.add(egui::Shape::line(points, Stroke::new(2.5, accent)));
 }

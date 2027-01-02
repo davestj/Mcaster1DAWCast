@@ -31,6 +31,8 @@ jobs:
           key: macos-${{ hashFiles('Cargo.lock', 'tools/build-codecs.sh') }}
       - run: tools/build-codecs.sh > /dev/null
       - run: cargo test --locked $TESTED
+      - name: Every MC1 effect runs in the finished program
+        run: cargo run --locked --release -p mcaster1dawcast -- --effects
 
   linux:
     runs-on: ubuntu-22.04
@@ -51,6 +53,7 @@ jobs:
       - name: Export with the finished program, and read it with FFmpeg
         run: |
           cargo build --locked --release -p mcaster1dawcast
+          target/release/mcaster1dawcast --effects
           ffmpeg -v error -f lavfi -i "sine=440:duration=5" -ar 48000 -ac 2 in.wav
           for f in wav aiff flac mp3 m4a opus ogg aac; do
             target/release/mcaster1dawcast in.wav --loudness -16 --render out.$f
@@ -106,6 +109,7 @@ jobs:
           for t in *-*.exe; do echo "== $t"; ./$t; done
       - name: Export with the finished program
         run: |
+          ./mcaster1dawcast.exe --effects > effects.txt; echo "exit $?"; cat effects.txt
           python - <<'P'
           import math, struct, wave
           w = wave.open("in.wav", "wb"); w.setnchannels(2); w.setsampwidth(2); w.setframerate(48000)

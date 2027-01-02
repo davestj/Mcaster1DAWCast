@@ -200,6 +200,8 @@ fn voice286() {
 }
 /// A tube adds overtones, and more of them when it is driven.
 fn overtones(id: &str, drive: usize, low: f32, high: f32) {
+    // The tube itself takes no highs away.
+    assert!(answer(id, &[], 12_000.0) > answer(id, &[], 1_000.0) - 5.0, "{id} is dull: {} and {}", answer(id, &[], 1_000.0), answer(id, &[], 12_000.0));
     let t = tone(400.0, 0.4, seconds(1.0));
     let second = |v: f32| { let o = go(id, &[(drive, v)], &t); let o = end(&o).to_vec(); (at(&o, 800.0) - at(&o, 400.0)).max(at(&o, 1_200.0) - at(&o, 400.0)) };
     let (little, much) = (second(low), second(high));
@@ -213,6 +215,7 @@ fn tube676() {
 fn pre580() {
     let id = "mc1.channel.580";
     near(answer(id, &[(0, 20.0)], 1_000.0), 20.0, 0.5, "gain");
+    near(answer(id, &[(0, 20.0)], 16_000.0), 20.0, 0.5, "highs");
     near(answer(id, &[(0, 20.0), (1, 1.0)], 1_000.0), 0.0, 0.5, "pad");
     let t = tone(1_000.0, 0.01, seconds(0.5));
     let (a, b) = (go(id, &[], &t), go(id, &[(2, 1.0)], &t));

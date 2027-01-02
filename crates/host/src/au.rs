@@ -79,7 +79,7 @@ pub fn list_audio_units() -> Vec<Found> {
         let (maker, name) = n.split_once(": ").unwrap_or(("Other", &n));
         let id = code(c);
         let instrument = id.starts_with(INSTRUMENT);
-        all.push(Found { format: Format::Au, id, maker: maker.into(), name: name.into(), instrument });
+        all.push(Found { format: Format::Au, id, maker: maker.into(), name: name.into(), instrument, kind: crate::find::kind(name, &[]) });
         false
     });
     all

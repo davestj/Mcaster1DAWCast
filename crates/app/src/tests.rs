@@ -645,3 +645,106 @@ fn moves_are_written_while_it_plays() {
     press(&mut h, Modifiers::NONE, Key::W);
     assert!(!h.state().automation.writing);
 }
+
+/// Every effect has a front on which everything can be read, reached and turned.
+#[test]
+fn every_effect_has_a_front() {
+    let all: Vec<_> = mc1::all().collect();
+    // Side by side, because there are many.
+    std::thread::scope(|s| for part in all.chunks(all.len().div_ceil(6)) { s.spawn(move || {
+        for a in part {
+            let mut h = window();
+            let id = h.state_mut().project.add_plugin(MASTER, PluginFormat::Mc1, a.id, a.name).unwrap();
+            h.state_mut().mixer.effects = vec![id];
+            h.run_steps(4);
+            let mut places: Vec<(&str, Rect)> = Vec::new();
+            for p in a.params {
+                // For the first choice of a studio, one place to stand in stands for all.
+                if a.kind == mc1::Kind::Studio && p.name == a.params[0].name { continue }
+                let role = match p.unit { mc1::Unit::Choice(of) if of.len() == 2 => Role::Switch, mc1::Unit::Choice(_) => Role::ComboBox, _ => Role::Slider };
+                if a.id == "mc1.eq.parametric10" && (p.name.starts_with("Frequency") || p.name.starts_with("Width")) { continue }
+                let r = h.query_by_role_and_label(role, p.name).unwrap_or_else(|| panic!("{}: no {}", a.id, p.name)).rect();
+                assert!(Rect::from_min_size(Pos2::ZERO, SCREEN).contains_rect(r), "{}: {} is outside at {r:?}", a.id, p.name);
+                for (other, o) in &places {
+                    let both = r.intersect(*o);
+                    assert!(both.width() <= 1.0 || both.height() <= 1.0, "{}: {} and {other} overlap", a.id, p.name);
+                }
+                places.push((p.name, r));
+            }
+            // Turning the first knob is kept, and is one step of undo.
+            let Some(n) = a.params.iter().position(|p| !matches!(p.unit, mc1::Unit::Choice(_))) else { continue };
+            let value = |h: &Harness<'_, App>| a.complete(&h.state().project.master[0].values())[n];
+            let before = value(&h);
+            turn(&mut h, a.params[n].name, if before > a.params[n].low + (a.params[n].high - a.params[n].low) * 0.7 { -30.0 } else { 30.0 });
+            assert!(value(&h) != before, "{}: {} doesn't turn", a.id, a.params[n].name);
+            press(&mut h, Modifiers::COMMAND, Key::Z);
+            assert_eq!(value(&h), before, "{}", a.id);
+        }
+    }); });
+}
+
+#[test]
+fn switches_lists_and_places_work() {
+    let mut h = window();
+    let open = |h: &mut Harness<'_, App>, id: &str| {
+        let n = h.state_mut().project.add_plugin(MASTER, PluginFormat::Mc1, id, id).unwrap();
+        h.state_mut().mixer.effects = vec![n];
+        h.run_steps(4);
+    };
+    let last = |h: &Harness<'_, App>, n: usize| h.state().project.master.last().unwrap().values()[n];
+    open(&mut h, "mc1.channel.580");
+    let at = h.get_by_role_and_label(Role::Switch, "Pad").rect().center();
+    click(&mut h, at);
+    assert_eq!(last(&h, 1), 1.0);
+    open(&mut h, "mc1.reverb.70");
+    let at = h.get_by_role_and_label(Role::ComboBox, "Algorithm").rect().center();
+    click(&mut h, at);
+    click_on(&mut h, "Gated");
+    assert_eq!(last(&h, 0), 3.0);
+    open(&mut h, "mc1.studio.tidemark_a");
+    click_on(&mut h, "Iso Booth");
+    assert_eq!(last(&h, 0), 4.0);
+    press(&mut h, Modifiers::COMMAND, Key::Z);
+    assert!(h.state().project.master.last().unwrap().values().first().is_none_or(|v| *v == 2.0));
+}
+
+#[test]
+fn an_effect_listens_to_another_track() {
+    let mut h = window();
+    let (one, two) = (h.state().project.tracks[0].id, h.state().project.tracks[1].id);
+    let id = h.state_mut().project.add_plugin(one, PluginFormat::Mc1, "mc1.podcast.stinger", "Bed").unwrap();
+    h.state_mut().mixer.effects = vec![id];
+    h.run_steps(4);
+    click_on(&mut h, "Listens to another track");
+    h.run_steps(2);
+    // The name is also on the track itself; the one in the list came last.
+    let at = h.get_all_by_label("two").last().unwrap().rect().center();
+    click(&mut h, at);
+    assert_eq!(h.state().project.tracks[0].inserts[0].key, Some(two));
+}
+
+#[test]
+fn plugins_are_found_by_type_and_maker() {
+    let mut h = window();
+    press(&mut h, Modifiers::NONE, Key::X);
+    click_on(&mut h, "Add effect to one");
+    h.run_steps(4);
+    click_on(&mut h, "Type");
+    let reverbs = mc1::all().filter(|a| a.kind == mc1::Kind::Reverb).count();
+    click_on(&mut h, &format!("Reverb  ({reverbs})"));
+    h.run_steps(3);
+    assert!(h.query_by_label("MC1 Lexicon 224 Digital Reverb").is_some());
+    assert!(h.query_by_label("MC1 10-Band Parametric EQ").is_none());
+    click_on(&mut h, "Show all");
+    h.run_steps(3);
+    assert!(h.query_by_label("MC1 10-Band Parametric EQ").is_some());
+    click_on(&mut h, "Maker");
+    click_on(&mut h, &format!("Mcaster1  ({})", mc1::all().count()));
+    let search = place(&h, "Search plugins").center();
+    click(&mut h, search);
+    h.event(Event::Text("de-esser".into()));
+    h.run_steps(3);
+    h.get_by_label("MC1 dbx 520 De-Esser").click();
+    h.run_steps(4);
+    assert_eq!(h.state().project.tracks[0].inserts[0].plugin, "mc1.dynamics.520");
+}
