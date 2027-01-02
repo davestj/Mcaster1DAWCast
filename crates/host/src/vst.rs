@@ -11,7 +11,7 @@ use vst3::Steinberg::Vst::{BusDirections_::*, MediaTypes_::*, ProcessModes_::*, 
 use vst3::Steinberg::*;
 use vst3::{Class, ComPtr, ComWrapper, Interface};
 
-use dawcast_core::{Moment, Strike};
+use dawcast_core::{Moment, Parameter, Strike};
 
 use crate::message::{Attributes, Message};
 use crate::module::{self, Module};
@@ -595,6 +595,26 @@ impl Effect for Vst3Plugin {
             if let Some(c) = &self.controller {
                 unsafe { c.setParamNormalized(id, value) };
             }
+        }
+    }
+
+    fn parameters(&self) -> Vec<Parameter> {
+        let Some(c) = &self.controller else { return Vec::new() };
+        let one = |i| unsafe {
+            let mut info: ParameterInfo = std::mem::zeroed();
+            let fits = c.getParameterInfo(i, &mut info) == kResultOk && info.flags & ParameterInfo_::ParameterFlags_::kCanAutomate as int32 != 0;
+            let end = info.title.iter().position(|c| *c == 0).unwrap_or(info.title.len());
+            fits.then(|| Parameter { id: info.id, name: String::from_utf16_lossy(&info.title[..end]), start: c.getParamNormalized(info.id) as f32 })
+        };
+        unsafe { (0..c.getParameterCount()).filter_map(one).collect() }
+    }
+
+    fn turn(&self, id: u32, value: f32) {
+        // One list goes to the sound with the next block, the other to the window.
+        for list in [&self.host.moved, &self.host.shown] {
+            let mut list = list.lock().unwrap();
+            list.retain(|m| m.0 != id);
+            list.push((id, f64::from(value)));
         }
     }
 

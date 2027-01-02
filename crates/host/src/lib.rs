@@ -16,7 +16,7 @@ mod wire;
 
 pub use find::list;
 use find::split_id;
-use dawcast_core::{Moment, Strike};
+use dawcast_core::{Moment, Parameter, Strike};
 pub use dawcast_core::PluginFormat as Format;
 pub use remote::{Remote, Status, use_host};
 pub use wire::Load;
@@ -116,6 +116,12 @@ trait Effect {
     fn restore(&self, state: &[u8]) -> anyhow::Result<()>;
     /// Called often on the main thread, to pass on what the sound part has to say to the window.
     fn idle(&self) {}
+    /// Everything that can be turned from outside.
+    fn parameters(&self) -> Vec<Parameter> {
+        Vec::new()
+    }
+    /// Turns something, from 0 to 1. Called where sound is processed.
+    fn turn(&self, _id: u32, _value: f32) {}
     /// Whether settings may have changed since last asked.
     fn touched(&self) -> bool;
     /// Put the plugin's own editor into a view (macOS), an X11 window (Linux) or a window (Windows).

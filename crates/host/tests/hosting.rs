@@ -129,3 +129,17 @@ fn blocks_go_back_and_forth_quickly() {
     eprintln!("round trip: median {:?}, 99% {:?}, worst {:?}", times[1000], times[1980], times[1999]);
     assert!(times[1000] < Duration::from_millis(1));
 }
+
+#[test]
+fn knobs_can_be_turned_from_outside() {
+    let p = start("AULowpass", &[]);
+    let high = loudness(&p, 15_000.0);
+    let all = p.parameters();
+    let cutoff = all.iter().find(|q| q.name.to_lowercase().contains("cutoff")).unwrap_or_else(|| panic!("{all:?}"));
+    assert!((0.0..1.0).contains(&cutoff.start));
+    p.turn(&[(cutoff.id, 1.0), (999_999, 0.5)]);
+    let open = loudness(&p, 15_000.0);
+    assert!(open > high * 1.5, "{open} against {high}");
+    p.turn(&[(cutoff.id, cutoff.start)]);
+    assert!((loudness(&p, 15_000.0) - high).abs() < 0.01, "and back");
+}

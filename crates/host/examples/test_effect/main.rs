@@ -233,7 +233,12 @@ impl IEditControllerTrait for Quieter {
     unsafe fn getParameterCount(&self) -> int32 {
         1
     }
-    unsafe fn getParameterInfo(&self, _: int32, _: *mut ParameterInfo) -> tresult {
+    unsafe fn getParameterInfo(&self, _: int32, info: *mut ParameterInfo) -> tresult {
+        unsafe {
+            (*info).id = 5;
+            (*info).flags = ParameterInfo_::ParameterFlags_::kCanAutomate as _;
+            "Gain".encode_utf16().enumerate().for_each(|(i, c)| (*info).title[i] = c as _);
+        }
         kResultOk
     }
     unsafe fn getParamStringByValue(&self, _: ParamID, _: ParamValue, _: *mut String128) -> tresult {

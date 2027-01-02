@@ -2,7 +2,7 @@ use std::ffi::c_void;
 use std::cell::RefCell;
 use std::ptr::{NonNull, null, null_mut};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
 use anyhow::{Result, ensure};
 use objc2_audio_toolbox::*;
@@ -14,7 +14,7 @@ use objc2_app_kit::{NSAutoresizingMaskOptions, NSView};
 use objc2_core_foundation::*;
 use objc2_foundation::{NSBundle, NSSize, NSString, NSURL};
 
-use dawcast_core::{Moment, Strike};
+use dawcast_core::{Moment, Parameter, Strike};
 
 use crate::{Effect, Format, Found, Held, MAX_BLOCK, fade_out, notes_in};
 
@@ -93,6 +93,10 @@ pub struct AudioUnitPlugin {
     /// What the plugin is told when it asks for the tempo. Boxed for the same reason as the input.
     music: Box<Mutex<(Moment, f64)>>,
     view: RefCell<Option<Retained<NSView>>>,
+    /// What can be turned: its number, its name, and its lowest and highest value.
+    ranges: Vec<(u32, String, f32, f32)>,
+    /// Turned from outside, which its window has to be told.
+    turned: AtomicBool,
 }
 
 struct Audio {
@@ -125,7 +129,7 @@ impl AudioUnitPlugin {
         let mut unit: AudioUnit = null_mut();
         check("opening the plugin", unsafe { AudioComponentInstanceNew(component, NonNull::from(&mut unit)) })?;
         let audio = Audio { input: Box::new([[0.0; MAX_BLOCK]; 2]), position: 0.0, rate: 0.0, held: Held::NOTHING };
-        let p = Self { unit, instrument, latency: AtomicU32::new(0), audio: Mutex::new(audio), music: Box::default(), view: RefCell::default() };
+        let mut p = Self { unit, instrument, latency: AtomicU32::new(0), audio: Mutex::new(audio), music: Box::default(), view: RefCell::default(), ranges: Vec::new(), turned: AtomicBool::new(false) };
         p.set(kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, &(MAX_BLOCK as u32))?;
         let source = AURenderCallbackStruct {
             inputProc: Some(supply_input),
@@ -145,6 +149,7 @@ impl AudioUnitPlugin {
         let _ = p.set(kAudioUnitProperty_OfflineRender, kAudioUnitScope_Global, &(offline as u32));
         let _ = p.set(kAudioUnitProperty_HostCallbacks, kAudioUnitScope_Global, &callbacks);
         p.prepare(rate)?;
+        p.ranges = p.find_ranges();
         Ok(p)
     }
 
@@ -162,6 +167,57 @@ impl AudioUnitPlugin {
             AudioUnitGetProperty(self.unit, property, kAudioUnitScope_Global, 0, to, size)
         };
         check(&format!("reading plugin property {property}"), status)
+    }
+
+    fn find_ranges(&self) -> Vec<(u32, String, f32, f32)> {
+        let mut size = 0;
+        // SAFETY: the plugin is asked how long its list is, then fills one of that length.
+        let ids = unsafe {
+            if AudioUnitGetPropertyInfo(self.unit, kAudioUnitProperty_ParameterList, kAudioUnitScope_Global, 0, &mut size, null_mut()) != 0 || size == 0 {
+                return Vec::new();
+            }
+            let mut ids = vec![0u32; size as usize / 4];
+            let to = NonNull::new(ids.as_mut_ptr()).map(NonNull::cast);
+            let Some(to) = to.filter(|_| !ids.is_empty()) else { return Vec::new() };
+            if AudioUnitGetProperty(self.unit, kAudioUnitProperty_ParameterList, kAudioUnitScope_Global, 0, to, NonNull::from(&mut size)) != 0 {
+                return Vec::new();
+            }
+            ids.truncate(size as usize / 4);
+            ids
+        };
+        ids.into_iter().filter_map(|id| {
+            let mut info = std::mem::MaybeUninit::<AudioUnitParameterInfo>::zeroed();
+            let mut size = size_of::<AudioUnitParameterInfo>() as u32;
+            // SAFETY: all fields may be zero. The name is ours to release only if the plugin says so.
+            unsafe {
+                let to = NonNull::from(&mut info).cast();
+                if AudioUnitGetProperty(self.unit, kAudioUnitProperty_ParameterInfo, kAudioUnitScope_Global, id, to, NonNull::from(&mut size)) != 0 {
+                    return None;
+                }
+                let info = info.assume_init();
+                let has = |f: AudioUnitParameterOptions| info.flags.0 & f.0 != 0;
+                let long = NonNull::new(info.cfNameString.cast_mut()).filter(|_| has(AudioUnitParameterOptions::Flag_HasCFNameString));
+                let name = match long {
+                    Some(n) if has(AudioUnitParameterOptions::Flag_CFNameRelease) => CFRetained::from_raw(n).to_string(),
+                    Some(n) => n.as_ref().to_string(),
+                    None => info.name.iter().take_while(|c| **c != 0).map(|c| *c as u8 as char).collect(),
+                };
+                let fits = has(AudioUnitParameterOptions::Flag_IsWritable) && info.maxValue > info.minValue && info.minValue.is_finite() && info.maxValue.is_finite();
+                fits.then_some((id, name, info.minValue, info.maxValue))
+            }
+        }).collect()
+    }
+
+    /// Tell an open editor that values have changed.
+    fn look_again(&self) {
+        let mut all = AudioUnitParameter {
+            mAudioUnit: self.unit,
+            mParameterID: kAUParameterListener_AnyParameter,
+            mScope: kAudioUnitScope_Global,
+            mElement: 0,
+        };
+        // SAFETY: the unit lives as long as we do.
+        unsafe { AUParameterListenerNotify(null_mut(), null_mut(), NonNull::from(&mut all)) };
     }
 
     /// The editor the plugin's maker shipped with it.
@@ -323,16 +379,32 @@ impl Effect for AudioUnitPlugin {
             let list = list.ok_or_else(|| anyhow::anyhow!("the stored settings are damaged"))?;
             let list: *const CFPropertyList = &*list;
             self.set(kAudioUnitProperty_ClassInfo, kAudioUnitScope_Global, &list)?;
-            // Tell an open editor to look again.
-            let mut all = AudioUnitParameter {
-                mAudioUnit: self.unit,
-                mParameterID: kAUParameterListener_AnyParameter,
-                mScope: kAudioUnitScope_Global,
-                mElement: 0,
-            };
-            AUParameterListenerNotify(null_mut(), null_mut(), NonNull::from(&mut all));
+            self.look_again();
         }
         Ok(())
+    }
+
+    fn parameters(&self) -> Vec<Parameter> {
+        self.ranges.iter().map(|(id, name, low, high)| {
+            let mut now = *low;
+            // SAFETY: only writes the number.
+            unsafe { AudioUnitGetParameter(self.unit, *id, kAudioUnitScope_Global, 0, NonNull::from(&mut now)) };
+            Parameter { id: *id, name: name.clone(), start: ((now - low) / (high - low)).clamp(0.0, 1.0) }
+        }).collect()
+    }
+
+    fn turn(&self, id: u32, value: f32) {
+        if let Some((_, _, low, high)) = self.ranges.iter().find(|r| r.0 == id) {
+            // SAFETY: Audio Units take this on the thread of the sound.
+            unsafe { AudioUnitSetParameter(self.unit, id, kAudioUnitScope_Global, 0, low + value * (high - low), 0) };
+            self.turned.store(true, Relaxed);
+        }
+    }
+
+    fn idle(&self) {
+        if self.view.borrow().is_some() && self.turned.swap(false, Relaxed) {
+            self.look_again();
+        }
     }
 
     fn touched(&self) -> bool {

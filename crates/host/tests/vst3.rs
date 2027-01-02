@@ -244,3 +244,16 @@ fn a_wrongly_named_folder_is_no_obstacle() {
     std::fs::rename(folder, wrong).unwrap();
     start(&bundle, &[]).prepare(RATE).unwrap();
 }
+
+#[test]
+fn its_knobs_can_be_turned_from_outside() {
+    let p = start(&bundle("knobs"), &[]);
+    p.prepare(RATE).unwrap();
+    let all = p.parameters();
+    assert_eq!(all.iter().map(|q| (q.id, q.name.as_str(), q.start)).collect::<Vec<_>>(), [(5, "Gain", 0.5)]);
+    p.turn(&[(5, 0.25)]);
+    assert!((level(&p) - 0.2).abs() < 1e-6, "with the very next sound");
+    p.turn(&[(5, 0.75)]);
+    assert!((level(&p) - 0.6).abs() < 1e-6);
+    assert!((level(&p) - 0.6).abs() < 1e-6, "and it stays there");
+}

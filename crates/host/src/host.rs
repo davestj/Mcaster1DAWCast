@@ -108,6 +108,10 @@ fn listen(out: &Out, effect: &OnceLock<Shared>, orders: &Sender<(u8, Vec<u8>)>) 
     let mut input = stdin().lock();
     let mut sides = [Vec::new(), Vec::new()];
     while let Ok((tag, body)) = receive(&mut input) {
+        if let Some(effect) = effect.get().filter(|_| tag == TURN) {
+            turns(&body).for_each(|(id, value)| effect.0.turn(id, value.clamp(0.0, 1.0)));
+            continue;
+        }
         let Some(effect) = effect.get().filter(|_| tag == SOUND) else {
             let _ = orders.send((tag, body));
             continue;
@@ -158,6 +162,7 @@ fn main_loop(out: &Out, shared: &OnceLock<Shared>, orders: &Receiver<(u8, Vec<u8
     let mut state = effect.0.state().unwrap_or_default();
     effect.0.touched();
     say(out, CHOICES, &serde_json::to_vec(&effect.0.choices())?);
+    say(out, PARAMETERS, &serde_json::to_vec(&effect.0.parameters())?);
     ready(out, effect);
 
     let mut window: Option<Window> = None;

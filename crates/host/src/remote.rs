@@ -10,7 +10,7 @@ use anyhow::{Context, Result, anyhow, bail};
 
 use crate::wire::*;
 use crate::{Format, HOST};
-use dawcast_core::{Moment, Strike};
+use dawcast_core::{Moment, Parameter, Strike};
 
 /// Large plugins take their time to start.
 const LOADING: Duration = Duration::from_secs(40);
@@ -48,6 +48,7 @@ struct Known {
     pictured: Option<bool>,
     complaint: Option<String>,
     choices: Vec<(String, String)>,
+    parameters: Arc<Vec<Parameter>>,
 }
 
 struct Common {
@@ -100,6 +101,7 @@ impl Remote {
             pictured: None,
             complaint: None,
             choices: Vec::new(),
+            parameters: Arc::default(),
         };
         let common = Arc::new(Common { known: Mutex::new(known), news: Condvar::new() });
         let (to, sound) = channel();
@@ -145,6 +147,18 @@ impl Remote {
     /// Id and name of every effect in its file, if there are several. Known once it is ready.
     pub fn choices(&self) -> Vec<(String, String)> {
         self.known().choices.clone()
+    }
+
+    /// What can be turned from outside. Known once it is ready.
+    pub fn parameters(&self) -> Arc<Vec<Parameter>> {
+        self.known().parameters.clone()
+    }
+
+    /// Turns parameters by their numbers, from 0 to 1, for the sound that comes next. Not before it is ready.
+    pub fn turn(&self, turns: &[(u32, f32)]) {
+        if !turns.is_empty() {
+            self.tell(TURN, &turn_bytes(turns));
+        }
     }
 
     pub fn latency(&self) -> usize {
@@ -283,6 +297,7 @@ fn hear(common: &Common, sound: &Sender<Vec<u8>>, tag: u8, body: Vec<u8>) {
         OPENED => k.window = true,
         CLOSED => k.window = false,
         CHOICES => k.choices = serde_json::from_slice(&body).unwrap_or_default(),
+        PARAMETERS => k.parameters = Arc::new(serde_json::from_slice(&body).unwrap_or_default()),
         PICTURED => k.pictured = Some(body == [1]),
         NO_WINDOW => k.complaint = Some(text()),
         _ => {}

@@ -30,6 +30,8 @@ pub const ASK_STATE: u8 = b'G';
 pub const PICTURE: u8 = b'C';
 /// Both ways. To the host, a `Moment` and the notes come before the sound.
 pub const SOUND: u8 = b'P';
+/// To the host, before sound: numbers of parameters, each with its new place.
+pub const TURN: u8 = b'T';
 /// From the host.
 pub const READY: u8 = b'L';
 pub const FAILED: u8 = b'E';
@@ -42,6 +44,8 @@ pub const PICTURED: u8 = b'Q';
 pub const NO_WINDOW: u8 = b'N';
 /// What else the plugin's file offers, once.
 pub const CHOICES: u8 = b'A';
+/// Everything that can be turned, once.
+pub const PARAMETERS: u8 = b'M';
 
 pub fn send(to: &mut impl Write, tag: u8, body: &[u8]) -> Result<()> {
     let mut all = Vec::with_capacity(body.len() + 5);
@@ -100,4 +104,12 @@ pub fn bytes(sound: &[f32]) -> Vec<u8> {
 
 pub fn samples(bytes: &[u8]) -> impl Iterator<Item = f32> + '_ {
     bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+pub fn turn_bytes(turns: &[(u32, f32)]) -> Vec<u8> {
+    turns.iter().flat_map(|(id, v)| [id.to_le_bytes(), v.to_le_bytes()]).flatten().collect()
+}
+
+pub fn turns(bytes: &[u8]) -> impl Iterator<Item = (u32, f32)> + '_ {
+    bytes.as_chunks::<8>().0.iter().map(|b| (u32::from_le_bytes([b[0], b[1], b[2], b[3]]), f32::from_le_bytes([b[4], b[5], b[6], b[7]])))
 }
