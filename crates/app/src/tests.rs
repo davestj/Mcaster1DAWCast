@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use dawcast_core::{Clip, MASTER, PluginFormat, Project};
+use dawcast_core::{Clip, Control, GLIDE, MASTER, PluginFormat, Project};
 use dawcast_engine::{Sound, Sounds};
 use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, Role, Vec2, pos2, vec2};
 use egui_kittest::Harness;
@@ -407,6 +407,9 @@ fn nothing_overlaps() {
     for strip in [track, track, bus] {
         h.state_mut().project.add_plugin(strip, PluginFormat::Mc1, "mc1.eq.parametric10", "MC1 10-Band Parametric EQ");
     }
+    h.state_mut().project.put_point(Control::Volume(track), 50_000, -6.0);
+    h.state_mut().project.put_point(Control::Volume(track), 250_000, 0.0);
+    for c in [Control::Volume(track), Control::Pan(bus), Control::Volume(MASTER)] { h.state_mut().show_line(c) }
     for (size, asking, wave, mixer) in [(SCREEN, false, false, false), (small, false, false, false), (SCREEN, false, false, true), (small, false, false, true), (small, false, true, false), (SCREEN, false, true, false), (SCREEN, true, false, false)] {
         h.set_size(size);
         h.state_mut().mixer.open = mixer;
@@ -549,4 +552,96 @@ fn effects_open_turn_and_go() {
         turn(&mut h, knob, 20.0);
         assert_eq!(h.state().project.master[n].values().len(), if n == 0 { 4 } else { 9 });
     }
+}
+
+#[test]
+fn lines_are_drawn_and_followed() {
+    let mut h = window();
+    let (one, two) = (h.state().project.tracks[0].id, h.state().project.tracks[1].id);
+    click_on(&mut h, "Automation of one");
+    let (line, all) = (place(&h, "Line of one"), place(&h, "Clip one.wav"));
+    // Loudest at the top, off at the bottom, and time as in the clips above.
+    let at = |part: f32, db: f32| pos2(all.left() + all.width() * part, line.bottom() - 9.0 - (db + 60.0) / 72.0 * (line.height() - 18.0));
+    click(&mut h, at(0.25, 0.0));
+    click(&mut h, at(0.75, -24.0));
+    let points = |h: &Harness<'_, App>, c| h.state().project.lane(c).map_or_else(Vec::new, |l| l.points.clone());
+    let volume = Control::Volume(one);
+    let p = points(&h, volume);
+    assert!(p.len() == 2 && near(p[0].at, LENGTH / 4) && near(p[1].at, LENGTH * 3 / 4) && p[0].value.abs() < 0.6 && (p[1].value + 24.0).abs() < 0.6, "{p:?}");
+    drag(&mut h, at(0.25, 0.0), at(0.9, -12.0));
+    let p = points(&h, volume);
+    assert!(p[0].at == p[1].at - 1 && (p[0].value + 12.0).abs() < 1.0, "it can't pass its neighbor: {p:?}");
+    press(&mut h, Modifiers::COMMAND, Key::Z);
+    assert!(near(points(&h, volume)[0].at, LENGTH / 4), "one step of undo");
+    // The knob shows the line at the playhead, and moves all of it.
+    click(&mut h, pos2(all.center().x, all.top() - 18.0));
+    assert!((h.state().now(volume) + 12.0).abs() < 0.8, "{}", h.state().now(volume));
+    press(&mut h, Modifiers::NONE, Key::X);
+    let f = place(&h, "Volume of one").center();
+    let before = points(&h, volume);
+    drag(&mut h, f, f - vec2(0.0, 26.0));
+    let after = points(&h, volume);
+    let by = after[0].value - before[0].value;
+    assert!(by > 5.0 && (after[1].value - before[1].value - by).abs() < 1e-3 && h.state().project.tracks[0].gain == 0.0, "{before:?} {after:?}");
+    press(&mut h, Modifiers::NONE, Key::X);
+    // Two clicks take a point away, Clear all of them.
+    press(&mut h, Modifiers::COMMAND, Key::Z);
+    click(&mut h, at(0.25, 0.0));
+    click(&mut h, at(0.25, 0.0));
+    assert_eq!(points(&h, volume).len(), 1);
+    click_on(&mut h, "Clear the line of one");
+    assert!(h.state().project.automation.is_empty() && h.state().project.tracks[0].gain < -20.0, "the fader stays where the line was");
+
+    // Something of an effect, chosen from the menu.
+    h.state_mut().project.add_plugin(two, PluginFormat::Mc1, "mc1.dynamics.limiter", "MC1 Brickwall Limiter");
+    click_on(&mut h, "Automation of two");
+    click_on(&mut h, "What moves on two");
+    h.get_by_label_contains("Limiter").click();
+    h.run_steps(4);
+    h.get_by_label("Drive").click();
+    h.run_steps(4);
+    let line = place(&h, "Line of two");
+    click(&mut h, line.center());
+    let id = h.state().project.tracks[1].inserts[0].id;
+    assert!((points(&h, Control::Param(id, 0))[0].value - 0.5).abs() < 0.02);
+}
+
+#[test]
+fn moves_are_written_while_it_plays() {
+    let mut h = window();
+    let id = h.state().project.tracks[0].id;
+    click_on(&mut h, "Write moves");
+    let knob = |h: &Harness<'_, App>| h.get_all_by_label("Volume").next().unwrap().rect().center();
+    // Nothing plays, so it is only a fader.
+    let k = knob(&h);
+    drag(&mut h, k, k + vec2(0.0, 30.0));
+    assert!(h.state().project.automation.is_empty() && h.state().project.tracks[0].gain < -5.0);
+    press(&mut h, Modifiers::COMMAND, Key::Z);
+    // No sound device in a test: the place in the song is set by hand.
+    h.state_mut().pretend = true;
+    h.state_mut().seek(96_000, true);
+    pointer(&mut h, k, true);
+    for i in 1..=20u64 {
+        h.state_mut().seek(96_000 + i * 2_400, true);
+        h.event(Event::PointerMoved(k + vec2(0.0, 2.0 * i as f32)));
+        h.step();
+    }
+    assert!(h.state().now(Control::Volume(id)) < -10.0, "it is heard at once");
+    pointer(&mut h, k + vec2(0.0, 40.0), false);
+    h.run_steps(2);
+    let line = h.state().project.lane(Control::Volume(id)).unwrap().clone();
+    assert!((3..12).contains(&line.points.len()), "{line:?}");
+    assert_eq!((line.value(0), line.value(90_000)), (0.0, 0.0), "as it was before");
+    assert!(line.value(120_000) < -3.0 && line.value(120_000) > line.value(144_000) && line.value(400_000) < -10.0, "{line:?}");
+    // Over it again: after the hand lets go, it glides back.
+    h.state_mut().project.put_point(Control::Volume(id), 400_000, 6.0);
+    let late = h.state().project.lane(Control::Volume(id)).unwrap().value(200_000 + GLIDE * 2);
+    h.state_mut().seek(200_000, true);
+    h.step();
+    drag(&mut h, k, k - vec2(0.0, 30.0));
+    let line = h.state().project.lane(Control::Volume(id)).unwrap().clone();
+    assert!((line.value(200_000 + GLIDE * 2) - late).abs() < 0.01, "{line:?}");
+    press(&mut h, Modifiers::COMMAND, Key::Z);
+    press(&mut h, Modifiers::NONE, Key::W);
+    assert!(!h.state().automation.writing);
 }

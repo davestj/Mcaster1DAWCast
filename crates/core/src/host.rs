@@ -84,3 +84,13 @@ impl Strike {
         (self.key >= 128).then(|| (v - 8192) as f32 / 8192.0)
     }
 }
+
+/// Something a plugin lets others turn.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Parameter {
+    /// The plugin's own number for it.
+    pub id: u32,
+    pub name: String,
+    /// Where it stood when the plugin was loaded, from 0 to 1.
+    pub start: f32,
+}

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Windows of our own effects.
 
-use dawcast_core::PluginFormat;
+use dawcast_core::{Control, PluginFormat};
 use eframe::egui::{self, Align2, FontId, Painter, Rect, Sense, Stroke, Ui, pos2, vec2};
 use mc1::{About, Unit};
 
@@ -22,7 +22,10 @@ impl App {
             let on = self.project.tracks.iter().find(|t| t.inserts.iter().any(|i| i.id == id)).map(|t| &t.name)
                 .or_else(|| self.project.buses.iter().find(|b| b.inserts.iter().any(|i| i.id == id)).map(|b| &b.name));
             let title = format!("{} on {}", about.name, on.map_or("the master", String::as_str));
-            let old = about.complete(&insert.values());
+            let set = about.complete(&insert.values());
+            // Where a line or a hand has them right now.
+            let led: Vec<bool> = (0..set.len()).map(|n| self.moves(Control::Param(id, n as u32)) || self.writes()).collect();
+            let old: Vec<f32> = set.iter().enumerate().map(|(n, v)| if led[n] { about.params[n].value(self.now(Control::Param(id, n as u32))) } else { *v }).collect();
             let (mut values, mut open, mut begins, mut bypass) = (old.clone(), true, false, false);
             let past: Vec<f32> = self.mixer.past.get(&id).into_iter().flatten().copied().collect();
             let band = &mut self.mixer.band;
@@ -63,7 +66,11 @@ impl App {
             });
             if begins { self.remember() }
             if values != old {
-                self.project.inserts_mut().filter(|i| i.id == id).for_each(|i| i.set_values(&values));
+                let (mut set, p) = (set, about.params);
+                for n in (0..set.len()).filter(|n| values[*n] != old[*n]) {
+                    if led[n] { self.steer(Control::Param(id, n as u32), p[n].place(old[n]), p[n].place(values[n])) } else { set[n] = values[n] }
+                }
+                self.project.inserts_mut().filter(|i| i.id == id).for_each(|i| i.set_values(&set));
                 self.changed();
             }
             if bypass { self.carry_out(Ask::Bypass(id)) }

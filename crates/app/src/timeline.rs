@@ -5,7 +5,9 @@ use dawcast_engine::PEAK;
 use eframe::egui::{self, Align2, FontId, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
 use crate::app::App;
+use crate::automate::{self, LANE, SLIM, Time, side};
 use crate::{brand, controls, wave};
+use dawcast_core::{Control, MASTER};
 
 const HEADER: f32 = 232.0;
 const RULER: f32 = 28.0;
@@ -74,6 +76,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         app.seek(frame(p.x), !r.dragged() || r.drag_stopped());
     }
     marks(&ui.painter().with_clip_rect(lanes), ruler, left, zoom, scroll);
+    let corner = Rect::from_min_size(area.min, vec2(HEADER, RULER)).shrink2(vec2(12.0, 3.0));
+    let mut top = ui.new_child(egui::UiBuilder::new().max_rect(corner));
+    app.write_button(&mut top, corner.size());
 
     let body = Rect::from_min_max(pos2(area.left(), ruler.bottom()), area.max);
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(body));
@@ -184,6 +189,19 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 }
                 painter.with_clip_rect(seen.shrink(4.0).intersect(painter.clip_rect())).text(seen.min + vec2(18.0, 4.0), Align2::LEFT_TOP, &name, FontId::proportional(11.5), brand::TEXT);
             }
+            let (id, name) = (app.project.tracks[i].id, app.project.tracks[i].name.clone());
+            line(app, ui, id, &name, body.width(), &Time { x: &x, frame: &frame });
+        }
+        let time = Time { x: &x, frame: &frame };
+        let others = app.project.buses.iter().map(|b| (b.id, b.name.clone())).chain([(MASTER, "Master".to_string())]);
+        for (id, name) in others.filter(|_| !app.project.tracks.is_empty()).collect::<Vec<_>>() {
+            let (row, _) = ui.allocate_exact_size(vec2(body.width(), SLIM), Sense::hover());
+            let head = Rect::from_min_size(row.min, vec2(HEADER, SLIM));
+            ui.painter().rect_filled(row, 0.0, brand::WHITE);
+            ui.painter().vline(head.left() + 2.0, head.y_range(), Stroke::new(4.0, brand::GOLD));
+            ui.painter().hline(row.x_range(), row.bottom(), Stroke::new(1.0, brand::BORDER));
+            title(app, ui, id, &name, head.shrink2(vec2(12.0, 4.0)));
+            line(app, ui, id, &name, body.width(), &time);
         }
         if let Some(from) = app.recording_from() {
             let (row, _) = ui.allocate_exact_size(vec2(body.width(), TRACK), Sense::hover());
@@ -248,15 +266,35 @@ fn outline(app: &App, painter: &egui::Painter, c: &dawcast_core::Clip, rect: Rec
     }
 }
 
+/// The name of a strip and the button for its line.
+fn title(app: &mut App, ui: &mut Ui, id: u64, name: &str, rect: Rect) {
+    let mut ui = ui.new_child(egui::UiBuilder::new().id_salt(("title", id)).max_rect(rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
+    app.lane_button(&mut ui, id, name);
+    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui.add(egui::Label::new(brand::heading(name, 13.5)).truncate()));
+}
+
+fn line(app: &mut App, ui: &mut Ui, id: u64, name: &str, width: f32, time: &Time) {
+    if app.automation.shown.contains_key(&id) {
+        let (row, _) = ui.allocate_exact_size(vec2(width, LANE), Sense::hover());
+        automate::lane(app, ui, id, name, row, HEADER, time);
+        ui.painter().hline(row.x_range(), row.bottom(), Stroke::new(1.0, brand::BORDER));
+    }
+}
+
 fn header(app: &mut App, ui: &mut Ui, i: usize, rect: Rect) {
     ui.painter().rect_filled(rect, 0.0, brand::WHITE);
     ui.painter().vline(rect.left() + 2.0, rect.y_range(), Stroke::new(4.0, brand::CORP_BLUE));
     let mut ui = ui.new_child(egui::UiBuilder::new().id_salt(app.project.tracks[i].id).max_rect(rect.shrink2(vec2(12.0, 8.0))));
     let before = app.project.clone();
-    let (mut changed, mut begins) = (false, false);
+    let (mut changed, mut begins, mut turned) = (false, false, [false; 2]);
+    let (id, name) = (app.project.tracks[i].id, app.project.tracks[i].name.clone());
+    let top = Rect::from_min_size(ui.max_rect().min, vec2(ui.max_rect().width(), 21.0));
+    title(app, &mut ui, id, &name, top);
+    ui.add_space(24.0);
+    let controls = [Control::Volume(id), Control::Pan(id)];
+    let old = controls.map(|c| app.now(c));
+    let [mut gain, mut pan] = old;
     let t = &mut app.project.tracks[i];
-    ui.add(egui::Label::new(brand::heading(&t.name, 13.5)).truncate());
-    ui.add_space(3.0);
     ui.horizontal(|ui| {
         for (on, letter, color, name, tip) in [
             (&mut t.mute, "M", brand::CORP_BLUE, "Mute", "Mute: silence this track"),
@@ -272,16 +310,19 @@ fn header(app: &mut App, ui: &mut Ui, i: usize, rect: Rect) {
             }
         }
         ui.add_space(6.0);
-        let shown = format!("{:+.1} dB", t.gain);
-        let v = controls::knob(ui, &mut t.gain, -60.0..=12.0, 0.0, 46.0, brand::BLUE, "Volume", &shown);
-        ui.label(egui::RichText::new(if t.gain <= -60.0 { "off".into() } else { format!("{:+.1}", t.gain) }).monospace().size(11.0));
-        let side = match t.pan { p if p.abs() < 0.01 => "center".into(), p if p < 0.0 => format!("{:.0}% left", -p * 100.0), p => format!("{:.0}% right", p * 100.0) };
-        let p = controls::knob(ui, &mut t.pan, -1.0..=1.0, 0.0, 46.0, brand::CYAN, "Pan", &side);
-        changed |= v.changed || p.changed;
+        let shown = format!("{gain:+.1} dB");
+        let v = controls::knob(ui, &mut gain, -60.0..=12.0, 0.0, 46.0, brand::BLUE, "Volume", &shown);
+        ui.label(egui::RichText::new(if gain <= -60.0 { "off".into() } else { format!("{gain:+.1}") }).monospace().size(11.0));
+        let shown = side(pan);
+        let p = controls::knob(ui, &mut pan, -1.0..=1.0, 0.0, 46.0, brand::CYAN, "Pan", &shown);
+        turned = [v.changed, p.changed];
         begins |= v.begins || p.begins;
     });
     if begins {
         app.history.remember(before);
+    }
+    for (n, to) in [gain, pan].into_iter().enumerate().filter(|n| turned[n.0]) {
+        app.steer(controls[n], old[n], to);
     }
     if changed {
         app.changed();
@@ -305,6 +346,7 @@ pub fn keys(app: &mut App, ctx: &egui::Context) {
         return wave::keys(app, ctx);
     }
     if pressed(M::NONE, Key::X) { app.show_mixer() }
+    if pressed(M::NONE, Key::W) { app.automation.writing = !app.automation.writing }
     if pressed(M::NONE, Key::E) { app.edit_chosen() }
     if pressed(M::NONE, Key::S) { app.split() }
     if pressed(M::NONE, Key::F) { app.fit = true }

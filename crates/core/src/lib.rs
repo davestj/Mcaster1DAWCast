@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The project: tracks, clips, plugins, and undo. No sound, no window.
 
+mod automation;
 mod edit;
 mod host;
 
@@ -9,6 +10,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, ensure};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
+pub use automation::*;
 pub use edit::*;
 pub use host::*;
 use serde::{Deserialize, Serialize};
@@ -181,13 +183,15 @@ pub struct Project {
     /// In decibels.
     pub master_gain: f32,
     pub master: Vec<Insert>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub automation: Vec<Lane>,
     #[serde(default)]
     pub tags: Tags,
 }
 
 impl Default for Project {
     fn default() -> Self {
-        Self { version: 1, rate: RATE, next: 1, tracks: Vec::new(), buses: Vec::new(), master_gain: 0.0, master: Vec::new(), tags: Tags::default() }
+        Self { version: 1, rate: RATE, next: 1, tracks: Vec::new(), buses: Vec::new(), master_gain: 0.0, master: Vec::new(), automation: Vec::new(), tags: Tags::default() }
     }
 }
 
@@ -242,6 +246,7 @@ impl Project {
 
     pub fn remove_plugin(&mut self, id: u64) {
         self.tracks.iter_mut().map(|t| &mut t.inserts).chain(self.buses.iter_mut().map(|b| &mut b.inserts)).chain([&mut self.master]).for_each(|c| c.retain(|i| i.id != id));
+        self.tidy();
     }
 
     /// One place earlier in its chain.
@@ -268,6 +273,7 @@ impl Project {
             t.sends.retain(|s| s.bus != id);
             t.output = t.output.filter(|o| *o != id);
         }
+        self.tidy();
     }
 
     pub fn clip_mut(&mut self, id: u64) -> Option<&mut Clip> {
@@ -299,6 +305,7 @@ impl Project {
             t.clips.retain(|c| c.id != clip);
         }
         self.tracks.retain(|t| !t.clips.is_empty());
+        self.tidy();
     }
 
     /// Whether a track is heard, with all solo buttons considered.
@@ -313,7 +320,7 @@ impl Project {
         let edited = self.tracks.iter().flat_map(|t| &t.clips).any(|c| !c.source.edits.is_empty());
         // Those before 2.0.7 know plugins on the master only, and none of our own.
         let mixed = !self.buses.is_empty() || self.tracks.iter().any(|t| !t.inserts.is_empty()) || self.master.iter().any(|i| i.format == PluginFormat::Mc1);
-        let p = Self { version: if mixed { 3 } else if edited { 2 } else { 1 }, ..self.clone() };
+        let p = Self { version: if !self.automation.is_empty() { 4 } else if mixed { 3 } else if edited { 2 } else { 1 }, ..self.clone() };
         std::fs::write(&part, serde_json::to_vec_pretty(&p)?).with_context(|| format!("{} can't be written", file.display()))?;
         std::fs::rename(&part, file)?;
         Ok(())
@@ -322,7 +329,7 @@ impl Project {
     pub fn load(file: &Path) -> Result<Self> {
         let text = std::fs::read(file).with_context(|| format!("{} can't be read", file.display()))?;
         let mut p: Self = serde_json::from_slice(&text).context("this isn't a project of Mcaster1DAWCast 2")?;
-        ensure!((1..=3).contains(&p.version) && p.rate == RATE, "this project needs a newer version");
+        ensure!((1..=4).contains(&p.version) && p.rate == RATE, "this project needs a newer version");
         p.version = 1;
         Ok(p)
     }

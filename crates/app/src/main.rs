@@ -2,6 +2,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod app;
+mod automate;
 mod batch;
 mod brand;
 mod controls;
@@ -53,6 +54,8 @@ pub struct Options {
     /// Start in the mixer, with the windows of our own effects open that are on these places of the project's list.
     pub mixer: bool,
     pub effects: Vec<usize>,
+    /// Show all lines of automation.
+    pub lines: bool,
     /// Show its frequencies.
     pub spectrum: bool,
     /// Selected frequencies.
@@ -88,6 +91,7 @@ fn options() -> Result<Options> {
             "--ask" => o.ask = true,
             "--edit" => o.edit = true,
             "--mixer" => o.mixer = true,
+            "--lines" => o.lines = true,
             "--effect" => o.effects.push(next()?.parse()?),
             "--spectrum" => (o.edit, o.spectrum) = (true, true),
             "--band" => {
@@ -189,9 +193,11 @@ fn main() -> Result<()> {
             let band = o.band;
             let (edit, select, play, spectral) = (o.edit, o.select, o.play.is_some(), o.spectrum);
             let ours: Vec<u64> = project.inserts().map(|i| i.id).collect();
+            let lines = if o.lines { project.automation.iter().map(|l| l.control).collect() } else { Vec::new() };
             let (mixer, effects) = (o.mixer, o.effects.iter().filter_map(|n| ours.get(*n).copied()).collect());
             let mut app = app::App::new(o, project, sounds);
             (app.mixer.open, app.mixer.effects) = (mixer, effects);
+            lines.into_iter().for_each(|c| app.show_line(c));
             if edit {
                 app.edit_chosen();
                 if let Some(w) = &mut app.wave { (w.spectral, w.band) = (spectral, band) }

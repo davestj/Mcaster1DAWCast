@@ -6,11 +6,12 @@ use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use dawcast_core::{History, MASTER, Piece, PluginFormat, Project};
+use dawcast_core::{Control, History, MASTER, Piece, PluginFormat, Project};
 use dawcast_engine::{Format as FileFormat, Loudness, Meters, OutputSettings, Player, Rack, Sound, Sounds, Steps, Target, Job, batch, export, launch, measure, prepare};
 use dawcast_host::{Found, Remote, Status};
 use eframe::egui::{self, Align, Layout, Panel, RichText, Ui, vec2};
 
+use crate::automate::Automation;
 use crate::batch::Batch;
 use crate::controls::{self, Kind};
 use crate::keep::{self, Keeper, Rescue, Settings};
@@ -63,6 +64,10 @@ pub struct App {
     /// Everything installed, once it is known.
     plugins: Option<Vec<Found>>,
     pub mixer: Mixer,
+    pub automation: Automation,
+    /// As if it played, for tests without a sound device.
+    #[cfg(test)]
+    pub pretend: bool,
     news: (std::sync::mpsc::Sender<News>, Receiver<News>),
     loading: usize,
     exporting: Option<f32>,
@@ -132,6 +137,9 @@ impl App {
             rack: Rack::new(),
             plugins: None,
             mixer: Mixer::default(),
+            automation: Automation::default(),
+            #[cfg(test)]
+            pretend: false,
             news,
             loading: 0,
             exporting: None,
@@ -175,6 +183,7 @@ impl App {
                 (t.mute, t.solo) = (false, false);
             });
         }
+        self.under_hand(&mut p);
         p
     }
 
@@ -230,6 +239,8 @@ impl App {
     }
 
     pub fn plays(&self) -> bool {
+        #[cfg(test)]
+        if self.pretend { return true }
         self.player.is_some()
     }
 
@@ -608,6 +619,7 @@ impl App {
             self.levels.iter_mut().for_each(|l| *l = (l.0 * 0.8, l.1 * 0.8));
             ctx.request_repaint_after(Duration::from_millis(if self.waiting || self.loading > 0 || self.recorder.busy() || self.levels[0].0 > 0.001 { 30 } else { 250 }));
         }
+        self.watch_hands(ctx);
         self.watch_meters();
         self.keep_work();
         if ctx.input(|i| i.viewport().close_requested()) && !self.leave && self.keeper.is_some() && self.project != self.saved {
@@ -827,10 +839,12 @@ impl App {
         });
         ui.horizontal(|ui| {
             let before = self.project.clone();
-            let shown = format!("{:+.1} dB", self.project.master_gain);
-            let t = controls::knob(ui, &mut self.project.master_gain, -60.0..=12.0, 0.0, 84.0, brand::GOLD, "Master volume", &shown);
+            let old = self.now(Control::Volume(MASTER));
+            let mut gain = old;
+            let shown = if gain <= -60.0 { "off".into() } else { format!("{gain:+.1} dB") };
+            let t = controls::knob(ui, &mut gain, -60.0..=12.0, 0.0, 84.0, brand::GOLD, "Master volume", &shown);
             if t.begins { self.history.remember(before) }
-            if t.changed { self.changed() }
+            if t.changed { self.steer(Control::Volume(MASTER), old, gain) }
             ui.vertical(|ui| {
                 ui.add_space(20.0);
                 ui.label(RichText::new(shown).monospace().size(18.0));

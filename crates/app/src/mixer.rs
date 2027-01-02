@@ -3,11 +3,12 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use dawcast_core::{Insert, MASTER, PluginFormat, Send};
+use dawcast_core::{Control, Insert, MASTER, PluginFormat};
 use dawcast_host::{Found, Status};
 use eframe::egui::{self, Align, Layout, Rect, Sense, Stroke, Ui, pos2, vec2};
 
 use crate::app::App;
+use crate::automate::side;
 use crate::{brand, controls};
 
 const WIDTH: f32 = 148.0;
@@ -197,6 +198,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 app.project.add_bus();
                 (begins, anew) = (true, true);
             }
+            app.write_button(ui, vec2(110.0, 34.0));
         });
     });
     if begins { app.history.remember(before) }
@@ -252,9 +254,9 @@ fn strip(app: &mut App, ui: &mut Ui, n: usize, height: f32, begins: &mut bool, c
             ui.add_space(4.0);
             ui.label(egui::RichText::new("Sends").color(brand::MUTED).size(11.5)).on_hover_text("A copy of this track to a bus, after its fader");
             for b in app.project.buses.clone() {
-                let sends = &mut app.project.tracks[n].sends;
-                let there = sends.iter().position(|s| s.bus == b.id);
-                let mut gain = there.map_or(-60.0, |i| sends[i].gain);
+                let control = Control::Send(id, b.id);
+                let old = app.now(control);
+                let mut gain = old;
                 ui.horizontal(|ui| {
                     let shown = if gain <= -60.0 { "off".into() } else { format!("{gain:+.1} dB") };
                     let t = controls::knob(ui, &mut gain, -60.0..=12.0, 0.0, 32.0, brand::CYAN, &format!("{name} to {}", b.name), &shown);
@@ -264,14 +266,7 @@ fn strip(app: &mut App, ui: &mut Ui, n: usize, height: f32, begins: &mut bool, c
                         ui.label(egui::RichText::new(&shown).monospace().size(10.5));
                     });
                     *begins |= t.begins;
-                    *changed |= t.changed;
-                    if t.changed {
-                        match there {
-                            _ if gain <= -60.0 => sends.retain(|s| s.bus != b.id),
-                            Some(i) => sends[i].gain = gain,
-                            None => sends.push(Send { bus: b.id, gain }),
-                        }
-                    }
+                    if t.changed { app.steer(control, old, gain) }
                 });
             }
         });
@@ -303,15 +298,18 @@ fn strip(app: &mut App, ui: &mut Ui, n: usize, height: f32, begins: &mut bool, c
     }
 
     let level = app.mixer.levels.get(&id).copied().unwrap_or_default();
-    let (gain, pan, mute, mut solo) = match bus {
-        Some(b) => { let b = &mut app.project.buses[b]; (&mut b.gain, &mut b.pan, &mut b.mute, None) }
-        None => { let t = &mut app.project.tracks[n]; (&mut t.gain, &mut t.pan, &mut t.mute, Some(&mut t.solo)) }
+    let controls = [Control::Volume(id), Control::Pan(id)];
+    let (old, moves) = (controls.map(|c| app.now(c)), app.moves(controls[0]));
+    let ([mut gain, mut pan], mut turned) = (old, [false; 2]);
+    let (mute, mut solo) = match bus {
+        Some(b) => (&mut app.project.buses[b].mute, None),
+        None => { let t = &mut app.project.tracks[n]; (&mut t.mute, Some(&mut t.solo)) }
     };
     ui.horizontal(|ui| {
-        let side = match *pan { p if p.abs() < 0.01 => "center".into(), p if p < 0.0 => format!("{:.0}% left", -p * 100.0), p => format!("{:.0}% right", p * 100.0) };
-        let t = controls::knob(ui, pan, -1.0..=1.0, 0.0, 44.0, brand::CYAN, &format!("Pan of {name}"), &side);
+        let shown = side(pan);
+        let t = controls::knob(ui, &mut pan, -1.0..=1.0, 0.0, 44.0, brand::CYAN, &format!("Pan of {name}"), &shown);
         *begins |= t.begins;
-        *changed |= t.changed;
+        turned[1] = t.changed;
         let mut letter = |ui: &mut Ui, on: &mut bool, l: &str, color, what: &str, tip: &str| {
             let text = brand::heading(l, 13.0).color(if *on && l == "M" { brand::WHITE } else { brand::TEXT });
             let r = ui.add_sized([30.0, 30.0], egui::Button::new(text).fill(if *on { color } else { brand::ACCENT_BG })).on_hover_text(tip);
@@ -324,16 +322,20 @@ fn strip(app: &mut App, ui: &mut Ui, n: usize, height: f32, begins: &mut bool, c
         letter(ui, mute, "M", brand::CORP_BLUE, "Mute", "Silence it");
         if let Some(s) = &mut solo { letter(ui, s, "S", brand::GOLD, "Solo", "Hear only the tracks with this on") }
     });
-    let shown = if *gain <= -60.0 { "off".into() } else { format!("{gain:+.1} dB") };
+    let shown = if gain <= -60.0 { "off".into() } else { format!("{gain:+.1} dB") };
     ui.horizontal(|ui| {
         ui.add_space(8.0);
-        let t = controls::fader(ui, gain, -60.0..=12.0, 0.0, vec2(52.0, FADER), &format!("Volume of {name}"), &shown);
+        let t = controls::fader(ui, &mut gain, -60.0..=12.0, 0.0, vec2(52.0, FADER), &format!("Volume of {name}"), &shown);
         *begins |= t.begins;
-        *changed |= t.changed;
+        turned[0] = t.changed;
         ui.add_space(8.0);
         meter(ui, level);
     });
-    ui.vertical_centered(|ui| ui.label(egui::RichText::new(shown).monospace().size(12.0)));
+    let text = egui::RichText::new(shown).monospace().size(12.0).color(if moves { brand::CORP_BLUE } else { brand::TEXT });
+    ui.vertical_centered(|ui| ui.label(text).on_hover_text(if moves { "It follows its line, which is below its track" } else { "After the effects" }));
+    for (n, to) in [gain, pan].into_iter().enumerate().filter(|n| turned[n.0]) {
+        app.steer(controls[n], old[n], to);
+    }
 }
 
 /// From -48 dB to +3, upwards.

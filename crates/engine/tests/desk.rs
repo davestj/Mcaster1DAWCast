@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use dawcast_core::{MASTER, PluginFormat::{Au, Mc1}, Project, Send};
+use dawcast_core::{Control, MASTER, PluginFormat::{Au, Mc1}, Project, Send};
 use dawcast_engine::{BLOCK, Depth, Desk, Format, Rack, Sound, Sounds, Target, export};
 
 const LIMITER: &str = "mc1.dynamics.limiter";
@@ -144,4 +144,66 @@ fn faders_move_without_steps_and_meters_show_it() {
     out.extend(block(&p, 3));
     let steps = out.as_chunks::<2>().0.windows(2).map(|w| (w[0][0] - w[1][0]).abs()).fold(0.0, f32::max);
     assert!(steps < 0.002 && out.last() == Some(&0.0), "{steps}");
+}
+
+/// A steady sound, so that what comes out is the gain.
+fn steady(frames: usize) -> (Project, Sounds) {
+    let mut p = Project::default();
+    p.add_file(Path::new("a"), frames as u64, 0);
+    (p, Sounds::from([(Path::new("a").into(), Arc::new(Sound::new(vec![[0.5, 0.5]; frames])))]))
+}
+
+#[test]
+fn faders_follow_their_lines_at_the_right_place() {
+    let (mut p, s) = steady(20_000);
+    let (track, bus) = (p.tracks[0].id, p.add_bus());
+    p.tracks[0].output = Some(bus);
+    // Whatever is late before, between and after the faders.
+    for strip in [track, bus, MASTER] {
+        let id = p.add_plugin(strip, Mc1, LIMITER, "L").unwrap();
+        p.inserts_mut().filter(|i| i.id == id).for_each(|i| i.set_values(&[0.0, 0.0]));
+    }
+    for control in [Control::Volume(track), Control::Volume(bus), Control::Volume(MASTER)] {
+        let mut p = p.clone();
+        for (at, value) in [(5_000, 0.0), (10_000, -20.0), (10_001, -6.0)] { p.put_point(control, at, value); }
+        let out = play(&p, &s);
+        for (at, db) in [(1_000, 0.0), (5_000, 0.0), (7_500, -10.0), (8_750, -15.0), (10_100, -6.0), (19_999, -6.0)] {
+            let is = 20.0 * (out[at * 2] / 0.5).log10();
+            assert!((is - db).abs() < 0.3, "{control:?} at {at}: {is} instead of {db}");
+        }
+    }
+    // Only left at first, then only right; and a send that opens.
+    p.put_point(Control::Pan(track), 4_000, -1.0);
+    p.put_point(Control::Pan(track), 12_000, 1.0);
+    let out = play(&p, &s);
+    assert!(out[2_000 * 2 + 1].abs() < 1e-4 && (out[8_000 * 2] - 0.5).abs() < 0.01 && out[15_000 * 2].abs() < 1e-4 && out[15_000 * 2 + 1] > 0.49);
+    p.automation.clear();
+    (p.tracks[0].output, p.tracks[0].gain) = (None, -12.0);
+    p.tracks[0].sends.push(Send { bus, gain: 0.0 });
+    p.put_point(Control::Send(track, bus), 5_000, -60.0);
+    p.put_point(Control::Send(track, bus), 5_001, 0.0);
+    let out = play(&p, &s);
+    assert!((out[9_000 * 2] / out[3_000 * 2] - 2.0).abs() < 0.01);
+}
+
+#[test]
+fn effects_follow_their_lines_and_an_export_does_too() {
+    let (mut p, s) = project(&["a", "b"], 30_000);
+    let (track, still) = (p.tracks[0].id, play(&p, &s));
+    let eq = p.add_plugin(track, Mc1, EQ, "EQ").unwrap();
+    // The lowest band: flat until 10,000, then up to +24 dB.
+    p.put_point(Control::Param(eq, 0), 10_000, 0.5);
+    p.put_point(Control::Param(eq, 0), 20_000, 1.0);
+    p.put_point(Control::Volume(MASTER), 0, 0.0);
+    p.put_point(Control::Volume(MASTER), 30_000, -12.0);
+    let out = play(&p, &s);
+    let (db, at) = (|n: f32| 10f32.powf(-n * 12.0 / 30_000.0 / 20.0), |n: usize| n * 2);
+    assert!((0..9_900).all(|n| (out[at(n)] - still[at(n)] * db(n as f32)).abs() < 1e-4), "nothing before its first point");
+    let power = |s: &[f32]| s.iter().map(|v| v * v).sum::<f32>();
+    assert!(power(&out[at(22_000)..]) > 1.2 * power(&still[at(22_000)..]) * db(26_000.0).powi(2));
+    let file = std::env::temp_dir().join(format!("dawcast-lines-{}.wav", std::process::id()));
+    export(&p, &s, &file, &Target { depth: Depth::Float32, ..Target::new(Format::Wav) }, |_| true).unwrap();
+    let back = Sound::load(&file, 48_000).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    assert!(back.frames.as_flattened() == out, "an export is what was played");
 }

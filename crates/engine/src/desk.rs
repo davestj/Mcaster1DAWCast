@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use anyhow::{Result, anyhow};
-use dawcast_core::{Insert, MASTER, Moment, PluginFormat, Project, Track, gain};
+use dawcast_core::{Control, Insert, Lane, MASTER, Moment, PluginFormat, Project, Track, gain};
 use dawcast_host::Remote;
 use mc1::Effect;
 
@@ -56,8 +56,9 @@ impl Delay {
 }
 
 enum Works {
-    Ours { about: &'static mc1::About, effect: Box<dyn Effect>, state: Option<String> },
-    Remote(Arc<Remote>),
+    Ours { about: &'static mc1::About, effect: Box<dyn Effect>, state: Option<String>, values: Vec<f32> },
+    /// And where its moving parameters were put last.
+    Remote(Arc<Remote>, HashMap<u32, f32>),
 }
 
 struct Unit {
@@ -70,7 +71,7 @@ struct Unit {
 struct Strip {
     wait: Delay,
     /// Gains of the last block, from which the next ones are reached without a step.
-    sides: Option<[f32; 2]>,
+    sides: [Option<f32>; 2],
 }
 
 /// Holds what sounds so far, so there is a new one for every start.
@@ -79,7 +80,9 @@ pub struct Desk {
     strips: HashMap<u64, Strip>,
     /// Tracks that go to no bus wait as long as the buses need.
     direct: Delay,
-    sends: HashMap<(u64, u64), f32>,
+    sends: HashMap<(u64, u64), Option<f32>>,
+    /// How late the sound is behind the tracks' faders, and behind those of the buses.
+    stages: [u64; 2],
     late: u64,
     meters: Arc<Meters>,
 }
@@ -94,11 +97,11 @@ impl Desk {
                     let Some(about) = mc1::find(&i.plugin) else { continue };
                     let effect = (about.new)(p.rate as f32);
                     let late = effect.latency();
-                    (Works::Ours { about, effect, state: None }, late)
+                    (Works::Ours { about, effect, state: None, values: Vec::new() }, late)
                 }
                 Some(r) => {
                     let late = r.prepare(f64::from(p.rate)).map_err(|e| anyhow!("{}: {e:#}", i.name))?;
-                    (Works::Remote(r.clone()), late)
+                    (Works::Remote(r.clone(), HashMap::new()), late)
                 }
                 None => continue,
             };
@@ -107,14 +110,14 @@ impl Desk {
         let late = |chain: &[Insert]| chain.iter().filter_map(|i| units.get(&i.id)).map(|u| u.dry.held.len()).sum::<usize>();
         let tracks = p.tracks.iter().map(|t| late(&t.inserts)).max().unwrap_or(0);
         let buses = p.buses.iter().map(|b| late(&b.inserts)).max().unwrap_or(0);
-        let strip = |id, wait| (id, Strip { wait: Delay::new(wait), sides: None });
+        let strip = |id, wait| (id, Strip { wait: Delay::new(wait), sides: [None; 2] });
         let strips = p.tracks.iter().map(|t| strip(t.id, tracks - late(&t.inserts)))
             .chain(p.buses.iter().map(|b| strip(b.id, buses - late(&b.inserts))))
             .chain([strip(MASTER, 0)]).collect();
         let all = p.tracks.iter().map(|t| t.id).chain(p.buses.iter().map(|b| b.id)).chain(p.inserts().map(|i| i.id));
         let meters = Arc::new(Meters { all: all.map(|id| (id, Default::default())).collect() });
         let late = (tracks + buses + late(&p.master)) as u64;
-        Ok(Self { units, strips, direct: Delay::new(buses), sends: HashMap::new(), late, meters })
+        Ok(Self { units, strips, direct: Delay::new(buses), sends: HashMap::new(), stages: [tracks as u64, (tracks + buses) as u64], late, meters })
     }
 
     /// Frames by which everything comes out later.
@@ -138,14 +141,16 @@ impl Desk {
         for t in &p.tracks {
             block.fill(0.0);
             clips(t, sounds, from, &mut block);
-            self.chain(&t.inserts, at, &mut block, &mut problem);
-            self.fade(t.id, if p.heard(t) { gain(t.gain) } else { 0.0 }, t.pan, &mut block);
+            self.chain(p, &t.inserts, from as i64, at, &mut block, &mut problem);
+            let here = from as i64 - self.stages[0] as i64;
+            self.fade(p, t.id, (p.heard(t), t.gain, t.pan), here, &mut block);
             for s in &t.sends {
-                let (to, last) = (gain(s.gain), self.sends.get(&(t.id, s.bus)).copied());
-                if let Some(bus) = buses.get_mut(&s.bus) {
-                    ramp(last.unwrap_or(to), to, block.len(), |i, v| bus[i] += block[i] * v);
-                }
-                self.sends.insert((t.id, s.bus), to);
+                let Some(bus) = buses.get_mut(&s.bus) else { continue };
+                let lane = p.lane(Control::Send(t.id, s.bus));
+                let last = self.sends.entry((t.id, s.bus)).or_default();
+                sweep(last, block.len() / 2, lane.is_some(), |i| gain(value(lane, here, i, s.gain)), |i, v| {
+                    (i * 2..i * 2 + 2).for_each(|i| bus[i] += block[i] * v);
+                });
             }
             let to = t.output.and_then(|b| buses.get_mut(&b)).map_or(&mut *out, |b| b.as_mut_slice());
             to.iter_mut().zip(&block).for_each(|(o, s)| *o += s);
@@ -153,16 +158,17 @@ impl Desk {
         self.direct.run(out);
         for b in &p.buses {
             let Some(mut sound) = buses.remove(&b.id) else { continue };
-            self.chain(&b.inserts, at, &mut sound, &mut problem);
-            self.fade(b.id, if b.mute { 0.0 } else { gain(b.gain) }, b.pan, &mut sound);
+            self.chain(p, &b.inserts, from as i64 - self.stages[0] as i64, at, &mut sound, &mut problem);
+            self.fade(p, b.id, (!b.mute, b.gain, b.pan), from as i64 - self.stages[1] as i64, &mut sound);
             out.iter_mut().zip(&sound).for_each(|(o, s)| *o += s);
         }
-        self.chain(&p.master, at, out, &mut problem);
-        self.fade(MASTER, gain(p.master_gain), 0.0, out);
+        self.chain(p, &p.master, from as i64 - self.stages[1] as i64, at, out, &mut problem);
+        self.fade(p, MASTER, (true, p.master_gain, 0.0), from as i64 - self.late as i64, out);
         problem.map_or(Ok(()), |name| Err(anyhow!("{name} isn't working, so it is passed by")))
     }
 
-    fn chain(&mut self, chain: &[Insert], at: Moment, sound: &mut [f32], problem: &mut Option<String>) {
+    /// `here` is the place in the song of the first frame that goes in.
+    fn chain(&mut self, p: &Project, chain: &[Insert], mut here: i64, at: Moment, sound: &mut [f32], problem: &mut Option<String>) {
         for i in chain {
             let Some(unit) = self.units.get_mut(&i.id) else {
                 if !i.bypass { problem.get_or_insert(i.name.clone()); }
@@ -170,20 +176,41 @@ impl Desk {
             };
             let mut dry = sound.to_vec();
             unit.dry.run(&mut dry);
+            let moving = || p.automation.iter().filter_map(|l| match l.control {
+                Control::Param(id, n) if id == i.id => Some((n, l)),
+                _ => None,
+            });
             let fine = match &mut unit.works {
-                Works::Ours { about, effect, state } => {
+                Works::Ours { about, effect, state, values } => {
                     let new = state.is_none();
                     if state.as_ref() != Some(&i.state) {
-                        effect.set(&about.complete(&i.values()));
+                        *values = about.complete(&i.values());
                         *state = Some(i.state.clone());
                     }
-                    if new { effect.reset() }
-                    effect.process(sound);
+                    effect.set(values);
+                    let steps = if moving().next().is_some() { STEP * 2 } else { sound.len().max(1) };
+                    let mut now = values.clone();
+                    for (n, part) in sound.chunks_mut(steps).enumerate() {
+                        for (id, lane) in moving() {
+                            if let (Some(v), Some(p)) = (now.get_mut(id as usize), about.params.get(id as usize)) {
+                                *v = p.value(value(Some(lane), here, n * STEP, 0.0));
+                            }
+                        }
+                        if steps == STEP * 2 { effect.set(&now) }
+                        if new && n == 0 { effect.reset() }
+                        effect.process(part);
+                    }
                     self.meters.note(i.id, [if i.bypass { 0.0 } else { effect.reduction() }, 0.0]);
                     true
                 }
-                Works::Remote(r) => r.process(sound, at),
+                Works::Remote(r, last) => {
+                    let to = moving().map(|(n, l)| (n, value(Some(l), here, 0, 0.0)));
+                    let turns: Vec<_> = to.filter(|(n, v)| last.insert(*n, *v) != Some(*v)).collect();
+                    r.turn(&turns);
+                    r.process(sound, at)
+                }
             };
+            here -= unit.dry.held.len() as i64;
             if !fine && !i.bypass {
                 problem.get_or_insert(i.name.clone());
             }
@@ -194,15 +221,20 @@ impl Desk {
         }
     }
 
-    fn fade(&mut self, id: u64, volume: f32, pan: f32, sound: &mut [f32]) {
-        // A balance: the middle leaves both sides as they are.
-        let to = [volume * (1.0 - pan.max(0.0)), volume * (1.0 + pan.min(0.0))];
+    /// Heard or not, decibels and balance, where there is no line for them.
+    fn fade(&mut self, p: &Project, id: u64, (heard, volume, pan): (bool, f32, f32), here: i64, sound: &mut [f32]) {
         let Some(strip) = self.strips.get_mut(&id) else { return };
         strip.wait.run(sound);
-        let from = strip.sides.replace(to).unwrap_or(to);
+        let (v, b) = (p.lane(Control::Volume(id)), p.lane(Control::Pan(id)));
         let mut peaks = [0.0f32; 2];
         for side in 0..2 {
-            ramp(from[side], to[side], sound.len() / 2, |i, v| {
+            // A balance: the middle leaves both sides as they are.
+            let to = |i: usize| {
+                let pan = value(b, here, i, pan);
+                let away = if side == 0 { pan.max(0.0) } else { -pan.min(0.0) };
+                if heard { gain(value(v, here, i, volume)) * (1.0 - away) } else { 0.0 }
+            };
+            sweep(&mut strip.sides[side], sound.len() / 2, v.or(b).is_some(), to, |i, v| {
                 let s = &mut sound[i * 2 + side];
                 *s *= v;
                 peaks[side] = peaks[side].max(s.abs());
@@ -212,10 +244,26 @@ impl Desk {
     }
 }
 
-/// Every number with a gain that goes evenly from one to the other.
-fn ramp(from: f32, to: f32, count: usize, mut each: impl FnMut(usize, f32)) {
-    let step = (to - from) / count.max(1) as f32;
-    (0..count).for_each(|i| each(i, if from == to { to } else { from + step * (i + 1) as f32 }));
+/// Frames after which something that moves is looked up again.
+const STEP: usize = 64;
+
+/// Of a line, some frames after a place in the song, or what it is without one.
+fn value(lane: Option<&Lane>, here: i64, frames: usize, still: f32) -> f32 {
+    lane.map_or(still, |l| l.value((here + frames as i64).max(0) as u64))
+}
+
+/// Gives every frame its gain. They go evenly from the last one to where `to` wants them, in small steps if it moves.
+fn sweep(last: &mut Option<f32>, frames: usize, moves: bool, to: impl Fn(usize) -> f32, mut each: impl FnMut(usize, f32)) {
+    let mut from = last.unwrap_or_else(|| to(0));
+    let mut done = 0;
+    while done < frames {
+        let n = (frames - done).min(if moves { STEP } else { frames });
+        let next = to(done + n);
+        let step = (next - from) / n as f32;
+        (0..n).for_each(|i| each(done + i, if from == next { next } else { from + step * (i + 1) as f32 }));
+        (from, done) = (next, done + n);
+    }
+    *last = Some(from);
 }
 
 /// A track's own sound, before everything else.
