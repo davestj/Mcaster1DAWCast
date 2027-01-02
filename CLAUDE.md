@@ -3,7 +3,7 @@
 Digital audio workstation in Rust. Plan and decisions: `docs/PLAN.md`. Notes that don't belong in this public repo: `docs/NOTES.local.md`.
 The C++ app in `../Mcaster1DAWCast_OLD` is a read-only reference and holds the old history. Never push from there.
 
-## State: phase 3 done, 2.0.13-alpha
+## State: phase 3 done, 2.0.14-alpha
 
 Works: files on tracks (WAV, AIFF, FLAC, MP3, M4A, Ogg Vorbis and Opus), moving, splitting, trimming, fades, undo, volume, pan,
 mute, solo, recording while the rest plays, choice of devices, mixer with buses and sends, AU and VST3 on tracks, buses and the master, projects, recovery after a crash, export
@@ -53,6 +53,7 @@ Limits for now: every edit renders the whole file again, in the window's thread;
 - `core/src/show.rs`, `app/src/podcast.rs`: Podcaster mode (`keep::Mode`): tracks with a role stay when empty, everyone with a microphone is
   recorded into a file of their own, `add_take` replaces what was there. Voices go to the bus "Voices", which Stinger Bed listens to. Chapters
   and notes are in the project and in exported files (`tags.rs`). `--podcast` begins with a new show.
+  `app/src/board.rs`: the soundboard. `Project::hit` puts a pad's sound on the track with `Role::Sounds` at `Player::ahead`; `--hit` in test runs.
 - `core/src/automation.rs`: lines of points (`Control`, `Lane`); `desk.rs` follows them every 64 frames, plugins in other processes every block;
   `app/src/automate.rs` draws and writes them. Move a control through `App::steer` and read it with `App::now`, never directly.
 - `host`, `audio`: copied from Mcaster1MovieMate on 2027-01-01. `engine/src/resample.rs` is from Mcaster1DSPEncoder2, the decoder from

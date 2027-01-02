@@ -818,6 +818,10 @@ impl App {
                 }
                 return;
             }
+            if self.recording_from().is_some() && self.options.hit.is_some_and(|h| self.playhead() as f32 >= h * self.project.rate as f32) {
+                self.options.hit = None;
+                self.hit(0);
+            }
             if self.recording_from().is_some_and(|f| (self.playhead() - f) as f32 >= seconds * self.project.rate as f32) {
                 self.stop();
             }
