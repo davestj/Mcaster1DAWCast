@@ -186,6 +186,9 @@ Each phase ends with something usable and a test that has to pass.
 | 7 | **Release.** Help, signed and notarized Mac installer, update check; then Windows and Linux | Installs and works on a clean Mac |
 | 8 | **Publishing mode.** All destinations, queue, history | A draft episode on a test blog post and on a test WordPress plays back from the server |
 
+Order since 2027-01-02 (Dave): too loud exports and the update check (2.0.15), live shows, Basic mode and help, MC1 effects as VST3 and
+AU, loops and MIDI, publishing. No packages or releases until loops and MIDI begin; tests by hand wait until everything is developed.
+
 MC1 plugins come after hosting, because the host is how we test them.
 
 ## 8. Overlap to keep in mind

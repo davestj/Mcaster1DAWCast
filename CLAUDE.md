@@ -3,7 +3,7 @@
 Digital audio workstation in Rust. Plan and decisions: `docs/PLAN.md`. Notes that don't belong in this public repo: `docs/NOTES.local.md`.
 The C++ app in `../Mcaster1DAWCast_OLD` is a read-only reference and holds the old history. Never push from there.
 
-## State: phase 3 done, 2.0.14-alpha
+## State: phase 3 done, 2.0.15-alpha
 
 Works: files on tracks (WAV, AIFF, FLAC, MP3, M4A, Ogg Vorbis and Opus), moving, splitting, trimming, fades, undo, volume, pan,
 mute, solo, recording while the rest plays, choice of devices, mixer with buses and sends, AU and VST3 on tracks, buses and the master, projects, recovery after a crash, export
@@ -13,7 +13,7 @@ spectrum with changes to only some frequencies, marks and regions, a file of eac
 MC1 effects: all 45 in Rust, built into the program on all systems, each with a 3D front and a test of its job (`mc1/tests/jobs.rs`); not yet as VST3 or AU. Bleed Suppressor and Stinger Bed listen to another track (`Insert.key`).
 The list of plugins filters by maker, type and format; types of installed ones are told from what they say or their names (`find::kind`). A change of plugins or buses restarts playing.
 Automation of faders, pans, sends, our effects and AU/VST3 parameters. Lines stay where they are when clips move; no curves, only straight lines.
-Open: LANDR audibly mastering a song (needs the license key entered). Of phase 1: long recordings (later, with an external drive), whether a take lands exactly on the beat (needs a cable or a person).
+LANDR masters into exported files (2027-01-02: -17.7 to -6.4 LUFS, with Dave's own settings). Open of phase 1: long recordings (later, with an external drive), whether a take lands exactly on the beat (needs a cable or a person).
 Limits for now: every edit renders the whole file again, in the window's thread; whole files are kept in memory; projects are always 48 kHz; exported WAV and M4A end at 4 GB.
 
 ## Commands

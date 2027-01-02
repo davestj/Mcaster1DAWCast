@@ -18,6 +18,7 @@ mod spectrum;
 mod tests;
 mod timeline;
 mod tray;
+mod updates;
 mod wave;
 
 use std::path::{Path, PathBuf};
@@ -37,6 +38,8 @@ pub struct Options {
     pub hit: Option<f32>,
     /// Open the windows of the plugins as soon as they are ready.
     pub window: bool,
+    /// Turn an export down if something would be cut off.
+    pub safe: bool,
     /// Begin with a new show.
     pub podcast: bool,
     /// The icon in the tray also in a run for tests.
@@ -134,6 +137,7 @@ fn options() -> Result<Options> {
             "--pick" => o.pick = true,
             "--tray" => o.tray = true,
             "--podcast" => o.podcast = true,
+            "--safe" => o.safe = true,
             "--window" => o.window = true,
             "--hit" => o.hit = Some(next()?.parse()?),
             "--lines" => o.lines = true,
@@ -211,7 +215,7 @@ fn target(o: &Options, file: &Path) -> Result<Target> {
     t.depth = match o.bits { Some(16) => Depth::Int16, Some(32) => Depth::Float32, None | Some(24) => Depth::Int24, Some(n) => bail!("there are no {n} bits") };
     t.kbps = o.kbps.unwrap_or(t.kbps);
     t.rate = o.rate.unwrap_or(t.rate);
-    t.loudness = o.loudness;
+    (t.loudness, t.safe) = (o.loudness, o.safe);
     Ok(t)
 }
 
@@ -220,8 +224,11 @@ fn main() -> Result<()> {
     let o = options()?;
     let (project, sounds) = gather(&o)?;
     if let Some(out) = &o.render {
-        let l = export(&project, &sounds, out, &target(&o, out)?, |_| true)?;
-        let l = l.map_or_else(String::new, |l| format!(", {:.1} LUFS", l.after));
+        let to = target(&o, out)?;
+        let made = export(&project, &sounds, out, &to, |_| true)?;
+        let mut l = made.loudness.map_or_else(String::new, |l| format!(", {:.1} LUFS", l.after));
+        if made.down > 0.0 { l += &format!(", turned down {:.1} dB", made.down) }
+        if made.cut > 0.0 && to.cuts() { l += &format!(", too loud: {:.1}% is cut off, by up to {:.1} dB", made.cut * 100.0, made.peak) }
         println!("{}: {:.2} s{l}", out.display(), project.length() as f64 / f64::from(project.rate));
         return Ok(());
     }
@@ -250,6 +257,7 @@ fn main() -> Result<()> {
             let mut app = app::App::new(o, project, sounds);
             if wanted {
                 // Not every desktop has a place for it, and the program works without.
+                if !scripted && !app.recorder.settings.no_updates { app.updates.ask() }
                 app.tray = tray::Tray::new(&cc.egui_ctx).map_err(|e| eprintln!("no icon in the tray: {e}")).ok();
                 if scripted {
                     println!("icon in the tray: {}", app.tray.is_some());

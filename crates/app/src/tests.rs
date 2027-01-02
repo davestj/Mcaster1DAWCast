@@ -452,11 +452,14 @@ fn nothing_overlaps() {
         // An open window may cover the timeline, so then only its own controls count.
         let window = h.query_by_role_and_label(Role::TextInput, "Title").map(|t| t.rect().expand2(vec2(150.0, 400.0)));
         let all: Vec<_> = all.into_iter().filter(|(_, r)| window.is_none_or(|w| w.contains_rect(*r)) || !asking).collect();
+        // What is scrolled under the line at the bottom is cut off there.
+        let line = h.get_by_label("Version").rect().top() - 2.0;
+        let seen = |name: &str, r: &Rect| if name == "Version" { *r } else { r.intersect(Rect::everything_above(line)) };
         for (i, (name, a)) in all.iter().enumerate() {
             assert!(!name.is_empty(), "a control at {a:?} has no name");
             assert!(screen.expand(1.0).contains_rect(*a), "{name} leaves the window of {size:?}: {a:?}");
             for (other, b) in &all[i + 1..] {
-                let both = a.intersect(*b);
+                let both = seen(name, a).intersect(seen(other, b));
                 assert!(both.width() <= 1.0 || both.height() <= 1.0, "{name} and {other} overlap in {size:?}: {a:?} {b:?}");
             }
         }
@@ -965,4 +968,45 @@ fn the_soundboard_plays_into_the_show() {
     click_on(&mut h, "Done removing");
     assert_eq!((h.state().project.pads[0].name.as_str(), clips(&h).len()), ("claps", 2), "what was played stays");
     press(&mut h, Modifiers::NONE, Key::Num9);
+}
+
+/// An export that is distorted is told, and can be made again without that.
+#[test]
+fn too_loud_exports_are_told() {
+    let mut h = window();
+    let file = std::env::temp_dir().join(format!("dawcast-too-loud-{}.wav", std::process::id()));
+    h.state_mut().project.master_gain = 18.0;
+    let target = h.state().target.clone();
+    h.state_mut().start_export(file.clone(), target);
+    let wait = |h: &mut Harness<'_, App>| for _ in 0..600 {
+        h.run_steps(1);
+        if !h.state().exports() { break }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    wait(&mut h);
+    h.run_steps(3);
+    let m = h.state().loud.clone().expect("it is told").2;
+    assert!(m.cut > 0.9 && m.peak > 5.0, "{m:?}");
+    click_on(&mut h, "Turn it down");
+    wait(&mut h);
+    h.run_steps(3);
+    assert!(h.state().loud.is_none());
+    let s = Sound::load(&file, 48_000).unwrap();
+    let top = s.frames[24_000..456_000].iter().fold(0.0f32, |m, f| m.max(f[0].abs()));
+    // Between samples the hard ends of this sound go higher, and that is what has to stay below -1 dB.
+    assert!((0.7..0.9).contains(&top), "turned down to -1 dB: {top}");
+    std::fs::remove_file(&file).unwrap();
+}
+
+#[test]
+fn a_newer_version_is_shown() {
+    let mut h = window();
+    click_on(&mut h, "Version");
+    assert!(h.query_by_label("Check now").is_some() && h.query_by_label("Get it").is_none());
+    click_on(&mut h, "Check at every start");
+    assert!(h.state().recorder.settings.no_updates);
+    let new = crate::updates::Release { version: "9.0.0".into(), date: String::new(), notes: "Better.".into(), files: Vec::new(), order: std::cmp::Ordering::Greater };
+    h.state_mut().updates.found = Some(Ok(new));
+    h.run_steps(3);
+    assert!(h.query_by_label("Get it").is_some() && h.query_by_label("9.0.0 is here").is_some());
 }

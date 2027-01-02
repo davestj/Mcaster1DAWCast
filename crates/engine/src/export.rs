@@ -23,6 +23,19 @@ pub struct Loudness {
     pub limited: bool,
 }
 
+/// What became of a mix.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Made {
+    /// If a loudness was asked for.
+    pub loudness: Option<Loudness>,
+    /// Decibels it was turned down, so nothing is cut off.
+    pub down: f64,
+    /// Loudest sample in decibels, and the part of the frames, from 0 to 1, that are over the limit. In all files but those
+    /// with floating point they are cut off, which distorts.
+    pub peak: f64,
+    pub cut: f64,
+}
+
 /// Loudness in LUFS, `None` if it is too quiet or too short for that, and true peak in decibels.
 pub fn measure(frames: &[[f32; 2]]) -> Result<(Option<f64>, f64)> {
     let mut meter = EbuR128::new(2, dawcast_core::RATE, Mode::I | Mode::TRUE_PEAK)?;
@@ -63,32 +76,45 @@ pub fn check(p: &Project, sounds: &Sounds, progress: impl FnMut(f32) -> bool) ->
 }
 
 /// The finished mix as a file. `progress` gets parts of 1 and stops it with `false`.
-pub fn export(p: &Project, sounds: &Sounds, file: &Path, target: &Target, mut progress: impl FnMut(f32) -> bool) -> Result<Option<Loudness>> {
+pub fn export(p: &Project, sounds: &Sounds, file: &Path, target: &Target, mut progress: impl FnMut(f32) -> bool) -> Result<Made> {
     let length = p.length();
     ensure!(length > 0, "there is nothing to export");
     let missing = p.tracks.iter().flat_map(|t| &t.clips).find(|c| !sounds.contains_key(&c.source));
     ensure!(missing.is_none(), "{} isn't there", missing.map_or_else(String::new, |c| c.source.file.display().to_string()));
-    let (mut volume, mut loudness) = (1.0, None);
-    if let Some(wanted) = target.loudness {
+    let (mut volume, mut made) = (1.0, Made::default());
+    let twice = target.loudness.is_some() || target.safe;
+    if twice {
         let mut meter = EbuR128::new(2, p.rate, Mode::I | Mode::TRUE_PEAK)?;
         render(p, sounds, |part| progress(part * 0.5), |s| Ok(meter.add_frames_f32(s)?))?;
-        let before = meter.loudness_global()?;
-        ensure!(before.is_finite(), "it is too quiet or too short to measure its loudness");
-        let peak = 20.0 * meter.true_peak(0)?.max(meter.true_peak(1)?).log10();
-        let change = (wanted - before).min(CEILING - peak);
+        let peak = 20.0 * meter.true_peak(0)?.max(meter.true_peak(1)?).max(1e-6).log10();
+        let change = if let Some(wanted) = target.loudness {
+            let before = meter.loudness_global()?;
+            ensure!(before.is_finite(), "it is too quiet or too short to measure its loudness");
+            let change = (wanted - before).min(CEILING - peak);
+            made.loudness = Some(Loudness { before, after: before + change, limited: change < wanted - before });
+            change
+        } else {
+            made.down = (peak - CEILING).max(0.0);
+            -made.down
+        };
         volume = 10f64.powf(change / 20.0) as f32;
-        loudness = Some(Loudness { before, after: before + change, limited: change < wanted - before });
     }
     let part = file.with_added_extension("part");
     let result = (|| {
         let frames = (length * u64::from(target.rate)).div_ceil(u64::from(p.rate));
         let mut out = Output::new(std::fs::File::create(&part)?, target, p, frames)?;
         let mut change = Resampler::new(p.rate, target.rate, 2);
+        let (mut top, mut over) = (0.0f32, 0u64);
+        let mut look = |s: &[f32]| s.as_chunks::<2>().0.iter().for_each(|f| {
+            let loud = f[0].abs().max(f[1].abs());
+            top = top.max(loud);
+            over += u64::from(loud > 1.0);
+        });
         let (mut left, mut louder, mut other) = (frames as usize * 2, Vec::new(), Vec::new());
-        let progress = |part: f32| progress(if loudness.is_some() { 0.5 + part * 0.5 } else { part });
+        let progress = |part: f32| progress(if twice { 0.5 + part * 0.5 } else { part });
         render(p, sounds, progress, |rendered| {
             let mut sound = rendered;
-            if loudness.is_some() {
+            if twice {
                 louder.clear();
                 louder.extend(sound.iter().map(|s| s * volume));
                 sound = &louder;
@@ -100,6 +126,7 @@ pub fn export(p: &Project, sounds: &Sounds, file: &Path, target: &Target, mut pr
             }
             let sound = &sound[..sound.len().min(left)];
             left -= sound.len();
+            look(sound);
             out.write(sound)
         })?;
         // Silence pushes the last frames out of the filter.
@@ -107,12 +134,14 @@ pub fn export(p: &Project, sounds: &Sounds, file: &Path, target: &Target, mut pr
             other.clear();
             c.process(&[0.0; BLOCK * 2], &mut other);
             let sound = &other[..other.len().min(left)];
+            look(sound);
             out.write(sound)?;
             left -= sound.len();
         }
         out.finish()?;
         std::fs::rename(&part, file)?;
-        Ok(loudness)
+        (made.peak, made.cut) = (20.0 * f64::from(top).max(1e-6).log10(), over as f64 / frames as f64);
+        Ok(made)
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&part);

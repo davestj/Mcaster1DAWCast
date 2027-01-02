@@ -98,7 +98,7 @@ fn loudness_is_reached_without_distortion() {
     let sounds = Sounds::from([(file.into(), Arc::new(Sound::new(sound)))]);
     for (wanted, limited) in [(-23.0, false), (-16.0, false), (-5.0, true)] {
         let out = std::env::temp_dir().join(format!("dawcast-{}-loud{wanted}.wav", std::process::id()));
-        let told = export(&p, &sounds, &out, &Target { loudness: Some(wanted), ..Target::new(Format::Wav) }, |_| true).unwrap().unwrap();
+        let told = export(&p, &sounds, &out, &Target { loudness: Some(wanted), ..Target::new(Format::Wav) }, |_| true).unwrap().loudness.unwrap();
         let back = Sound::load(&out, 48_000).unwrap();
         std::fs::remove_file(&out).unwrap();
         let mut meter = EbuR128::new(2, 48_000, Mode::I | Mode::TRUE_PEAK).unwrap();

@@ -95,3 +95,26 @@ fn fades_are_heard() {
     assert!((at(500) - 0.353_55).abs() < 1e-3 && (at(1_750) - 0.353_55).abs() < 1e-3);
     assert!((1..1_000).all(|i| at(i) > at(i - 1)), "no step between blocks");
 }
+
+/// What is too loud is told, and turning it down keeps its shape.
+#[test]
+fn too_loud_is_told_and_turned_down() {
+    let (mut p, mut sounds) = (Project::default(), Sounds::new());
+    let tone: Vec<[f32; 2]> = (0..96_000).map(|i| [(i as f32 * 0.05).sin() * 0.8; 2]).collect();
+    sounds.insert(Path::new("tone").into(), Arc::new(Sound::new(tone.clone())));
+    p.add_file(Path::new("tone"), 96_000, 0);
+    p.master_gain = 12.0;
+    let file = std::env::temp_dir().join(format!("dawcast-loud-{}.wav", std::process::id()));
+    let made = export(&p, &sounds, &file, &wav(Depth::Int24), |_| true).unwrap();
+    assert!((made.peak - 10.06).abs() < 0.1 && (0.75..0.85).contains(&made.cut) && made.down == 0.0, "{made:?}");
+    let made = export(&p, &sounds, &file, &Target { safe: true, ..wav(Depth::Int24) }, |_| true).unwrap();
+    assert!((made.down - 11.06).abs() < 0.1 && made.cut == 0.0 && (made.peak + 1.0).abs() < 0.1, "{made:?}");
+    let back = Sound::load(&file, 48_000).unwrap();
+    let part = 10f32.powf(-1.0 / 20.0) / 0.8;
+    let worst = back.frames.iter().zip(&tone).map(|(a, b)| (a[0] - b[0] * part).abs()).fold(0.0, f32::max);
+    assert!(worst < 0.005, "the wave keeps its shape: {worst}");
+    p.master_gain = -6.0;
+    let made = export(&p, &sounds, &file, &Target { safe: true, ..wav(Depth::Int24) }, |_| true).unwrap();
+    assert!(made.down == 0.0 && (made.peak + 7.94).abs() < 0.1, "what fits is left alone: {made:?}");
+    std::fs::remove_file(&file).unwrap();
+}

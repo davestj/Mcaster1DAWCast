@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dawcast_core::{Control, History, MASTER, Piece, PluginFormat, Project};
-use dawcast_engine::{Format as FileFormat, Loudness, Meters, OutputSettings, Player, Rack, Sound, Sounds, Steps, Target, Job, batch, check, export, launch, measure, prepare};
+use dawcast_engine::{Format as FileFormat, Made, Meters, OutputSettings, Player, Rack, Sound, Sounds, Steps, Target, Job, batch, check, export, launch, measure, prepare};
 use dawcast_host::{Found, Remote, Status};
 use eframe::egui::{self, Align, Layout, Panel, RichText, Ui, vec2};
 
@@ -19,6 +19,7 @@ use crate::keep::{self, Keeper, Mode, Rescue, Settings};
 use crate::record::Goes;
 use crate::record::Recorder;
 use crate::spectrum::Spectrum;
+use crate::updates::{self, Updates};
 use crate::wave::{self, Wave};
 use crate::mixer::{self, Mixer};
 use crate::{Options, brand, podcast, timeline};
@@ -33,7 +34,7 @@ enum News {
     Measured(String),
     /// Loudness and true peak of the whole mix.
     Checked(anyhow::Result<(Option<f64>, f64)>),
-    Exported(PathBuf, anyhow::Result<Option<Loudness>>),
+    Exported(PathBuf, Box<Target>, anyhow::Result<Made>),
     /// Files that were made, and what went wrong with the others.
     Batch(usize, Vec<String>),
 }
@@ -67,6 +68,11 @@ pub struct App {
     /// Keep the playhead in sight. Off while someone looks at another place.
     pub follow: bool,
     pub board: Board,
+    /// An export that is distorted, until it is decided what to do about it.
+    pub loud: Option<(PathBuf, Target, Made)>,
+    pub updates: Updates,
+    /// The window about this version is open.
+    about: bool,
     rack: Rack,
     /// Everything installed, once it is known.
     plugins: Option<Vec<Found>>,
@@ -129,6 +135,9 @@ impl App {
             waiting: options.play.is_some(),
             follow: true,
             board: Board::default(),
+            loud: None,
+            updates: Updates::default(),
+            about: false,
             asking: options.ask,
             options,
             saved: project.clone(),
@@ -461,12 +470,16 @@ impl App {
             return self.complain("This file is used in the project. Choose another name.");
         }
         self.asking = false;
+        self.start_export(file, self.target.clone());
+    }
+
+    pub fn start_export(&mut self, file: PathBuf, target: Target) {
         self.exporting = Some(0.0);
         self.stop = Arc::default();
-        let (to, p, sounds, target, stop) = (self.news.0.clone(), self.project.clone(), self.sounds.clone(), self.target.clone(), self.stop.clone());
+        let (to, p, sounds, stop) = (self.news.0.clone(), self.project.clone(), self.sounds.clone(), self.stop.clone());
         std::thread::spawn(move || {
             let done = export(&p, &sounds, &file, &target, |part| to.send(News::Exporting(part)).is_ok() && !stop.load(Relaxed));
-            to.send(News::Exported(file, done))
+            to.send(News::Exported(file, Box::new(target), done))
         });
     }
 
@@ -497,6 +510,41 @@ impl App {
             let bad = all.iter().filter_map(|(name, r)| r.as_ref().err().map(|e| format!("{name}: {e:#}"))).collect();
             to.send(News::Batch(all.iter().filter(|a| a.1.is_ok()).count(), bad))
         });
+    }
+
+    /// This version, and whether there is a newer one.
+    fn show_about(&mut self, ctx: &egui::Context) {
+        let mut open = true;
+        egui::Window::new("About this version").open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            ui.set_width(400.0);
+            ui.label(brand::heading(&format!("Mcaster1DAWCast {}", updates::VERSION), 16.0));
+            ui.add_space(6.0);
+            match &self.updates.found {
+                _ if self.updates.is_asking() => { ui.label("Asking mcaster1.com"); }
+                None => { ui.label("Not checked for a newer version yet."); }
+                Some(Err(e)) => { ui.colored_label(brand::RED, e); }
+                Some(Ok(r)) if r.order.is_gt() => {
+                    ui.label(brand::heading(&format!("{} is here", r.version), 14.0));
+                    egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| ui.label(&r.notes));
+                    ui.add_space(6.0);
+                    let b = egui::Button::new(brand::heading("Get it", 14.0).color(brand::NAVY)).fill(brand::GOLD).min_size(vec2(ui.available_width(), 32.0));
+                    if ui.add(b).on_hover_text("Opens the page with the installers in your browser. Save your project and quit before you install.").clicked() {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(updates::PAGE));
+                    }
+                }
+                Some(Ok(_)) => { ui.label("This is the newest version."); }
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.add_enabled(!self.updates.is_asking(), egui::Button::new("Check now")).on_hover_text("Asks mcaster1.com for the newest version").clicked() { self.updates.ask() }
+                let mut look = !self.recorder.settings.no_updates;
+                if ui.checkbox(&mut look, "Check at every start").on_hover_text("Nothing about you or your work is sent, and nothing is installed by itself").changed() {
+                    self.recorder.settings.no_updates = !look;
+                    if let Err(e) = self.recorder.settings.save() { self.complain(format!("The settings can't be saved: {e}")) }
+                }
+            });
+        });
+        self.about = open;
     }
 
     /// The window with everything about the file to come.
@@ -628,11 +676,23 @@ impl App {
                     }
                 }
                 News::Exporting(part) => self.exporting = Some(part),
-                News::Exported(file, done) => {
+                News::Exported(file, target, done) => {
                     self.exporting = None;
                     match done {
-                        Ok(None) => self.say(format!("Exported {}", file.display())),
-                        Ok(Some(l)) => self.say(format!("Exported {} at {:.1} LUFS{}", file.display(), l.after, if l.limited { ", as loud as it gets without distortion" } else { "" })),
+                        Ok(m) => {
+                            let how = match m.loudness {
+                                Some(l) if l.limited => format!(" at {:.1} LUFS, as loud as it gets without distortion", l.after),
+                                Some(l) => format!(" at {:.1} LUFS", l.after),
+                                None if m.down > 0.0 => format!(", {:.1} dB quieter, so nothing is cut off", m.down),
+                                None => String::new(),
+                            };
+                            if m.cut > 0.0 && target.cuts() {
+                                self.complain(format!("{} is distorted: the mix is too loud", file.display()));
+                                self.loud = Some((file, *target, m));
+                            } else {
+                                self.say(format!("Exported {}{how}", file.display()));
+                            }
+                        }
                         Err(_) if self.stop.load(Relaxed) => self.say("The export was stopped"),
                         Err(e) => self.complain(format!("The export failed: {e:#}")),
                     }
@@ -681,6 +741,7 @@ impl App {
             ctx.request_repaint_after(Duration::from_millis(if self.waiting || self.loading > 0 || self.recorder.busy() || self.levels[0].0 > 0.001 { 30 } else { 250 }));
         }
         self.board.rest();
+        self.updates.arrived();
         if self.board.sounds() { ctx.request_repaint() }
         self.watch_hands(ctx);
         self.watch_meters();
@@ -789,6 +850,17 @@ impl App {
                 if safe {
                     let _ = std::fs::remove_file(path);
                 }
+            }
+        } else if let Some((file, target, m)) = self.loud.clone() {
+            let share = if m.cut < 0.001 { "Some moments are".into() } else { format!("{:.1}% of it is", m.cut * 100.0) };
+            let text = format!("{share} over the limit, by up to {:.1} dB. In the file this is cut off, which sounds distorted.\n\nThe file can be made again, turned down as a whole so that everything fits. Or close this and turn down what is too loud: often a plugin behind the one that masters.", m.peak);
+            match ask("Your mix is too loud", &text, &[("Turn it down", "Make the same file again, quieter and without distortion"), ("Keep it", "Leave the file as it is")]) {
+                Some(0) => {
+                    self.loud = None;
+                    self.start_export(file, Target { safe: true, ..target });
+                }
+                Some(_) => self.loud = None,
+                None => {}
             }
         } else if self.leaving {
             let answers = [("Save", "Save the project, then close"), ("Don't save", "Close and lose the changes"), ("Cancel", "Keep working")];
@@ -998,7 +1070,16 @@ impl App {
                     ui.colored_label(if self.message.1 { brand::RED } else { brand::TEXT }, &self.message.0);
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(format!("{} Hz   {}", self.project.rate, env!("CARGO_PKG_VERSION")));
+                    let new = self.updates.news().map(|r| r.version.clone());
+                    let text = match &new {
+                        Some(v) => brand::heading(&format!("New: {v}"), 13.0).color(brand::NAVY),
+                        None => RichText::new(updates::VERSION),
+                    };
+                    let b = egui::Button::new(text).min_size(vec2(0.0, 20.0));
+                    let r = ui.add(if new.is_some() { b.fill(brand::GOLD) } else { b.frame(false) }).on_hover_text("About this version, and whether there is a newer one");
+                    brand::name(ui, &r, "Version");
+                    if r.clicked() { self.about = true }
+                    ui.label(format!("{} Hz", self.project.rate));
                 });
             });
         });
@@ -1009,6 +1090,7 @@ impl App {
         egui::CentralPanel::default().frame(egui::Frame::new().fill(brand::WHITE)).show(ui, |ui| {
             if self.wave.is_some() { wave::show(self, ui) } else if self.mixer.open { mixer::show(self, ui) } else { timeline::show(self, ui) }
         });
+        if self.about { self.show_about(&ctx) }
         if self.asking {
             self.ask(&ctx);
         }

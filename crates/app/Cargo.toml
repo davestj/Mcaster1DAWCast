@@ -19,6 +19,7 @@ eframe.workspace = true
 image.workspace = true
 rfd.workspace = true
 toml.workspace = true
+ureq.workspace = true
 
 # Without GTK.
 [dependencies.tray-icon]

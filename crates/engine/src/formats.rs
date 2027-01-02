@@ -135,13 +135,20 @@ pub struct Target {
     pub rate: u32,
     /// How loud the whole is made, in LUFS. `None` leaves it as it is.
     pub loudness: Option<f64>,
+    /// Without a loudness: turn the whole down if something would be cut off.
+    pub safe: bool,
 }
 
 impl Target {
     pub fn new(format: Format) -> Self {
-        let mut t = Self { format, depth: Depth::Int24, kbps: 192, rate: 48_000, loudness: None };
+        let mut t = Self { format, depth: Depth::Int24, kbps: 192, rate: 48_000, loudness: None, safe: false };
         t.fit();
         t
+    }
+
+    /// Whether what is too loud is cut off in such a file.
+    pub fn cuts(&self) -> bool {
+        self.format.depths().is_empty() || self.depth != Depth::Float32
     }
 
     /// Takes over what fits when the format changes.

@@ -65,7 +65,7 @@ fn chapters_notes_and_loudness_are_in_the_file() {
     let probe = std::process::Command::new("ffprobe").arg("-version").output().is_ok_and(|o| o.status.success());
     for f in [Format::Mp3, Format::M4a, Format::Opus, Format::Vorbis, Format::Flac] {
         let file = folder.join(format!("{f:?}.{}", f.ending()));
-        let l = export(&p, &sounds, &file, &Target { loudness: Some(-16.0), ..Target::new(f) }, |_| true).unwrap().unwrap();
+        let l = export(&p, &sounds, &file, &Target { loudness: Some(-16.0), ..Target::new(f) }, |_| true).unwrap().loudness.unwrap();
         assert!((l.after + 16.0).abs() < 0.2, "{f:?}: {l:?}");
         assert_eq!(Sound::load(&file, 48_000).unwrap().frames.len(), 20 * RATE, "{f:?} still plays from end to end");
         let bytes = std::fs::read(&file).unwrap();

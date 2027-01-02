@@ -24,7 +24,7 @@ use dawcast_host::{Load, Remote};
 pub use batch::{Job, Steps, batch};
 pub use desk::{Desk, Meters};
 pub use edit::{prepare, room};
-pub use export::{Loudness, check, export, measure};
+pub use export::{Loudness, Made, check, export, measure};
 pub use formats::{Depth, Format, Target};
 pub use player::Player;
 pub use sound::{PEAK, Sound};
