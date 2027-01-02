@@ -7,13 +7,10 @@ mod automate;
 mod basic;
 mod batch;
 mod board;
-mod brand;
-mod controls;
 mod effects;
 mod help;
 mod keep;
 mod mixer;
-mod panels;
 mod podcast;
 mod record;
 mod spectrum;
@@ -24,6 +21,7 @@ mod tray;
 mod updates;
 mod wave;
 
+pub use front::{brand, controls, panels};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 

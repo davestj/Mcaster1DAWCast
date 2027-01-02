@@ -15,6 +15,7 @@ publish = false
 [workspace.dependencies]
 dawcast-core = { path = "crates/core" }
 mc1 = { path = "crates/mc1" }
+front = { path = "crates/front" }
 dawcast-audio = { path = "crates/audio" }
 dawcast-host = { path = "crates/host" }
 player-link = { path = "crates/player-link" }
@@ -32,6 +33,8 @@ cpal = "0.18.2"
 eframe = { version = "0.38.1", default-features = false, features = ["wgpu", "default_fonts", "links", "x11", "wayland"] }
 directories = "6"
 ebur128 = "0.1"
+egui = { version = "0.38.1", default-features = false }
+egui-wgpu = { version = "0.38.1", default-features = false }
 egui_kittest = "0.38.1"
 libloading = "0.8"
 md5 = "0.8"

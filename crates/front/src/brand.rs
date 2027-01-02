@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use eframe::egui::{self, Color32, CornerRadius, FontData, FontFamily, RichText, Stroke};
+use egui::{self, Color32, CornerRadius, FontData, FontFamily, RichText, Stroke};
 
 pub const CORP_BLUE: Color32 = Color32::from_rgb(0x15, 0x65, 0xc0);
 pub const GOLD: Color32 = Color32::from_rgb(0xff, 0xc4, 0x2e);

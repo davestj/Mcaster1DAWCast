@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Knobs and buttons in 3D.
 
-use eframe::egui::{self, Color32, Key, PaintCallbackInfo, Rect, Response, Sense, Ui, vec2};
-use eframe::egui_wgpu::{Callback, CallbackResources, CallbackTrait, RenderState, ScreenDescriptor};
-use eframe::wgpu;
+use egui::{self, Color32, Key, PaintCallbackInfo, Rect, Response, Sense, Ui, vec2};
+use egui_wgpu::{Callback, CallbackResources, CallbackTrait, RenderState, ScreenDescriptor};
+use egui_wgpu::wgpu;
 
 use crate::brand;
 

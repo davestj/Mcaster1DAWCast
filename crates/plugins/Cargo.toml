@@ -1,0 +1,35 @@
+[package]
+name = "mc1-plugins"
+description = "Our own effects as VST3 and Audio Units for other programs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "mc1_plugins"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+mc1.workspace = true
+vst3.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-audio-toolbox = "0.3.2"
+objc2-core-audio-types = "0.3.2"
+objc2-core-foundation = "0.3.2"
+
+[dev-dependencies]
+dawcast-core.workspace = true
+dawcast-host.workspace = true
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+
+# Its own program is also the host of the plugins.
+[[test]]
+name = "hosted"
+harness = false

@@ -187,7 +187,7 @@ Each phase ends with something usable and a test that has to pass.
 | 8 | **Publishing mode.** All destinations, queue, history | A draft episode on a test blog post and on a test WordPress plays back from the server |
 
 Order since 2027-01-02 (Dave): too loud exports and the update check (2.0.15), live shows, Basic mode and help, MC1 effects as VST3 and
-AU, loops and MIDI, publishing. No packages or releases until loops and MIDI begin; tests by hand wait until everything is developed.
+AU, Guitar Mode with GuitarSmith, loops and MIDI, publishing. No packages or releases until loops and MIDI begin; tests by hand wait until everything is developed.
 
 MC1 plugins come after hosting, because the host is how we test them.
 
@@ -204,3 +204,21 @@ MC1 plugins come after hosting, because the host is how we test them.
    brand: names can change after release, IDs cannot.
 2. **This repository starts fresh.** The C++ app is no longer in it.
 3. **Publishing comes last.** First a true DAW that saves and exports to any format.
+
+## Guitar Mode and MC1 - GuitarSmith (Dave, 2027-01-02)
+
+A mode for recording guitar and bass, and an open source plugin with amps, pedals, microphones and rooms, in 3D. It begins after the MC1
+effects are VST3 and AU, as it stands on the same base, and runs inside the program and as VST3 and AU.
+
+1. **Guitar Mode.** Guitar or bass session, any USB interface, level match, tuner, metronome, count-in, hearing yourself through the amp.
+   The clean signal is recorded, so the amp can be changed later.
+2. **Core.** The four amps of Mcaster1Tuner (`tuner-dsp/src/amp`, solved from their circuits; copy, never change them there), two bass amps,
+   cabinets, two microphones that can be moved.
+3. **Pedals** on a board, in any order: tuner, gate, compressor, boost, overdrive, distortion, fuzz, wah, chorus, phaser, tremolo, delay,
+   reverb, octave.
+4. **Rooms:** bedroom, living room, hallway, classroom, auditorium, studios, and the place in them.
+5. **3D scene:** amps, pedals, microphones and rooms that look real and are turned, dragged and plugged in by hand.
+6. **More tone:** captures of Neural Amp Modeler, cabinet files of the user, more amps, presets by style.
+
+Goals: under 10 ms from string to ear, with ASIO on Windows; names of our own for amps, pedals and studios, never a maker's; the sound is
+judged by Dave in a blind comparison.

@@ -14,7 +14,7 @@ use crate::{brand, controls};
 const WIDTH: f32 = 148.0;
 const FADER: f32 = 190.0;
 /// Moments of an effect's work that are shown.
-pub const MOMENTS: usize = 240;
+pub const MOMENTS: usize = crate::panels::MOMENTS;
 
 #[derive(Default)]
 pub struct Mixer {

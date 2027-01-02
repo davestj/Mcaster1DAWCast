@@ -1,0 +1,17 @@
+[package]
+name = "front"
+description = "Colors, 3D controls and the fronts of our own effects, for the program and for the plugins"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+egui.workspace = true
+egui-wgpu.workspace = true
+mc1.workspace = true

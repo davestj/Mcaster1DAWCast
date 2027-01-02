@@ -132,7 +132,7 @@ pub struct Param {
 
 impl Param {
     /// Ranges over several powers are turned in equal ratios.
-    fn even(&self) -> bool {
+    pub fn even(&self) -> bool {
         self.low <= 0.0 || self.high / self.low < 15.0
     }
 

@@ -4,12 +4,17 @@
 
 use std::sync::Arc;
 
-use eframe::egui::{self, Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
+use egui::{self, Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 use mc1::{About, Kind, Unit};
 
 use crate::brand::{self, Plate};
 use crate::controls::{self, Style};
-use crate::mixer::MOMENTS;
+
+/// Moments that the history of an effect shows.
+pub const MOMENTS: usize = 240;
+/// What an effect starts with, if none of its presets is that.
+const NORMAL: &str = "As it starts";
+const BANDS: usize = 10;
 
 pub const WIDTH: f32 = 660.0;
 const HIGH: f32 = 160.0;
@@ -594,3 +599,114 @@ fn wave(ui: &mut Ui, about: &About, values: &[f32], id: u64, accent: Color32) {
     p.text(rect.left_top() + vec2(28.0, 5.0), Align2::LEFT_TOP, "out", small(), accent);
 }
 
+
+/// The list of presets. True if one was chosen.
+pub fn presets(ui: &mut Ui, about: &About, values: &mut Vec<f32>) -> bool {
+    let normal = about.complete(&[]);
+    let is = (0..about.presets.len()).find(|n| about.preset(*n) == *values).map_or(if *values == normal { NORMAL } else { "Your own" }, |n| about.presets[n].0);
+    let mut begins = false;
+    let r = egui::ComboBox::from_id_salt("preset").width(150.0).selected_text(is).show_ui(ui, |ui| {
+        if (0..about.presets.len()).all(|n| about.preset(n) != normal) && ui.selectable_label(is == NORMAL, NORMAL).clicked() {
+            (*values, begins) = (normal.clone(), true);
+        }
+        for (n, p) in about.presets.iter().enumerate() {
+            if ui.selectable_label(p.0 == is, p.0).clicked() {
+                (*values, begins) = (about.preset(n), true);
+            }
+        }
+    });
+    brand::name(ui, &r.response, "Preset");
+    r.response.on_hover_text("Settings to start from");
+    begins
+}
+
+/// The whole front of any effect. `band` is the one chosen in the equalizer. True if a change begins.
+pub fn effect(ui: &mut Ui, about: &About, values: &mut [f32], live: &Live<'_>, band: &mut usize) -> bool {
+    front(ui, about, values, live, |ui, look, values| match about.id {
+        "mc1.eq.parametric10" => Some(equalizer(ui, look, about, values, band)),
+        "mc1.dynamics.compressor" => {
+            ui.horizontal(|ui| {
+                curve(ui, values, look.plate.accent);
+                history(ui, live.past, WIDTH - 200.0 - 8.0, look.plate.accent);
+            });
+            Some(controls_in_row(ui, look, about, &[0, 1, 2, 3, 4, 5, 6, 7, 8], values, 56.0, WIDTH / 9.0))
+        }
+        _ => None,
+    })
+}
+
+const HIGHEST: f32 = 24.0;
+
+/// Drag the dots, or turn the knobs below.
+fn equalizer(ui: &mut Ui, look: &Look, about: &About, values: &mut [f32], chosen: &mut usize) -> bool {
+    let (rect, p) = screen(ui, vec2(WIDTH, 200.0), "What the ten bands do together");
+    let inner = rect.shrink2(vec2(14.0, 12.0));
+    let x = |hertz: f32| inner.left() + (hertz / 20.0).ln() / 1_000f32.ln() * inner.width();
+    let y = |db: f32| inner.center().y - db / HIGHEST * inner.height() * 0.5;
+    let line = Stroke::new(1.0, brand::CORP_BLUE.gamma_multiply(0.45));
+    for (hertz, text) in [(50.0, "50"), (100.0, "100"), (200.0, "200"), (500.0, "500"), (1_000.0, "1k"), (2_000.0, "2k"), (5_000.0, "5k"), (10_000.0, "10k")] {
+        p.vline(x(hertz), inner.y_range(), line);
+        p.text(pos2(x(hertz) + 3.0, rect.bottom() - 3.0), Align2::LEFT_BOTTOM, text, FontId::monospace(10.0), brand::ON_NAVY);
+    }
+    for db in [-12.0, 0.0, 12.0] {
+        p.hline(inner.x_range(), y(db), line);
+        p.text(pos2(rect.left() + 3.0, y(db) - 1.0), Align2::LEFT_BOTTOM, format!("{db:+.0}"), FontId::monospace(10.0), brand::ON_NAVY);
+    }
+    let points: Vec<_> = (0..=330).map(|i| {
+        let hertz = 20.0 * 1_000f32.powf(i as f32 / 330.0);
+        pos2(x(hertz), y(mc1::response(values, hertz, 48_000.0).clamp(-30.0, 30.0)))
+    }).collect();
+    for w in points.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        p.add(egui::Shape::convex_polygon(vec![a, b, pos2(b.x, y(0.0)), pos2(a.x, y(0.0))], brand::BLUE.gamma_multiply(0.25), Stroke::NONE));
+    }
+    p.add(egui::Shape::line(points, Stroke::new(2.5, brand::BLUE)));
+    let mut begins = false;
+    for b in 0..BANDS {
+        let at = pos2(x(values[b + BANDS]), y(values[b]));
+        let r = ui.interact(Rect::from_center_size(at, vec2(18.0, 18.0)), ui.scope_id().with(("dot", b)), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::Grab);
+        brand::name(ui, &r, &format!("Dot {}", b + 1));
+        if r.clicked() || r.drag_started() { *chosen = b }
+        begins |= r.drag_started();
+        if r.double_clicked() && values[b] != 0.0 { (values[b], begins) = (0.0, true) }
+        if let Some(to) = r.interact_pointer_pos().filter(|_| r.dragged()) {
+            let hertz = 20.0 * 1_000f32.powf((to.x - inner.left()) / inner.width());
+            values[b + BANDS] = about.params[b + BANDS].value(about.params[b + BANDS].place(hertz));
+            values[b] = ((inner.center().y - to.y) / inner.height() * 2.0 * HIGHEST).clamp(-HIGHEST, HIGHEST);
+        }
+        let on = *chosen == b;
+        p.circle(at, if on { 8.0 } else { 6.0 }, if on { brand::GOLD } else { brand::WHITE }, Stroke::new(1.5, brand::NAVY));
+        p.text(at, Align2::CENTER_CENTER, b + 1, FontId::proportional(9.0), brand::NAVY);
+        r.on_hover_text("Drag to change level and frequency. Double click for 0 dB.");
+    }
+    let turned = values.to_vec();
+    begins |= controls_in_row(ui, look, about, &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9], values, 46.0, WIDTH / 10.0);
+    if let Some(b) = (0..BANDS).find(|b| turned[*b] != values[*b]) { *chosen = b }
+    let b = *chosen;
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        ui.label(brand::heading(&format!("Band {}", b + 1), 15.0));
+        let kind = match b { 0 => "changes everything below", 9 => "changes everything above", _ => "changes what is around it" };
+        ui.label(egui::RichText::new(kind).color(look.plate.ink));
+        for (i, name) in [(b + BANDS, "Frequency"), (b + 2 * BANDS, "Width")] {
+            ui.allocate_ui(vec2(96.0, 88.0), |ui| ui.vertical_centered(|ui| begins |= control(ui, look, about, i, values, 46.0, name)));
+        }
+    });
+    begins
+}
+
+/// What comes out of a compressor for what goes in.
+fn curve(ui: &mut Ui, v: &[f32], accent: egui::Color32) {
+    let (rect, p) = screen(ui, vec2(200.0, 160.0), "What comes out, upwards, for what goes in, to the right");
+    let at = |i: f32, o: f32| pos2(rect.left() + (i + 60.0) / 60.0 * rect.width(), rect.bottom() - (o + 60.0) / 60.0 * rect.height());
+    let line = Stroke::new(1.0, brand::CORP_BLUE.gamma_multiply(0.6));
+    p.line_segment([at(-60.0, -60.0), at(0.0, 0.0)], line);
+    p.vline(at(v[1] - v[0], 0.0).x, rect.y_range(), line);
+    let points: Vec<_> = (0..=120).map(|i| {
+        let into = i as f32 * 0.5 - 60.0;
+        let level = into + v[0];
+        let out = if v[7] > -80.0 && level < v[7] { -90.0 } else { (level - mc1::reduction(level, v[1], v[2], v[5]) + v[6]).min(v[8]) };
+        at(into, out)
+    }).collect();
+    p.add(egui::Shape::line(points, Stroke::new(2.5, accent)));
+}

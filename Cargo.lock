@@ -1310,6 +1310,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "front"
+version = "2.0.17-alpha"
+dependencies = [
+ "egui",
+ "egui-wgpu",
+ "mc1",
+]
+
+[[package]]
 name = "futures-channel"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2040,6 +2049,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "mc1-plugins"
+version = "2.0.17-alpha"
+dependencies = [
+ "dawcast-core",
+ "dawcast-host",
+ "mc1",
+ "objc2-audio-toolbox",
+ "objc2-core-audio-types",
+ "objc2-core-foundation",
+ "vst3",
+]
+
+[[package]]
 name = "mcaster1dawcast"
 version = "2.0.17-alpha"
 dependencies = [
@@ -2049,6 +2071,7 @@ dependencies = [
  "dawcast-host",
  "eframe",
  "egui_kittest",
+ "front",
  "image",
  "mc1",
  "player-link",
