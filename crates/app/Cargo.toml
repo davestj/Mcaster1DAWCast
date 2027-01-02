@@ -20,6 +20,12 @@ image.workspace = true
 rfd.workspace = true
 toml.workspace = true
 
+# Without GTK.
+[dependencies.tray-icon]
+version = "0.29"
+default-features = false
+features = ["ksni"]
+
 [dev-dependencies]
 egui_kittest.workspace = true
 

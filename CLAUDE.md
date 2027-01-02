@@ -3,7 +3,7 @@
 Digital audio workstation in Rust. Plan and decisions: `docs/PLAN.md`. Notes that don't belong in this public repo: `docs/NOTES.local.md`.
 The C++ app in `../Mcaster1DAWCast_OLD` is a read-only reference and holds the old history. Never push from there.
 
-## State: phase 3 done, 2.0.10-alpha
+## State: phase 3 done, 2.0.11-alpha
 
 Works: files on tracks (WAV, AIFF, FLAC, MP3, M4A, Ogg Vorbis and Opus), moving, splitting, trimming, fades, undo, volume, pan,
 mute, solo, recording while the rest plays, choice of devices, mixer with buses and sends, AU and VST3 on tracks, buses and the master, projects, recovery after a crash, export
@@ -37,6 +37,9 @@ Limits for now: every edit renders the whole file again, in the window's thread;
 3. In `../ansible`: `pull-dawcast.yml`, then `deploy-dawcast.yml -e '{"notes": "..."}'`. The page is `html/mcaster1dawcast/`.
 
 ## Layout
+
+- `tools/icon/make.sh` draws the app icon (a 3D model in `draw.rs`, in the style of the sister apps) and makes all files in `assets/icon`.
+  `app/src/tray.rs`: the icon in the menu bar or beside the clock; `--tray` shows it in runs for tests.
 
 - `app/src/tests.rs`: tests that use the window with a pointer and a keyboard. Every new control or gesture gets one.
 

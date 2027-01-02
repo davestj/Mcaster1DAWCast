@@ -95,6 +95,7 @@ pub struct App {
     leave: bool,
     /// The recording of a test has begun.
     recorded: bool,
+    pub tray: Option<crate::tray::Tray>,
 }
 
 impl App {
@@ -159,6 +160,7 @@ impl App {
             leaving: false,
             leave: false,
             recorded: false,
+            tray: None,
         }
     }
 
@@ -625,6 +627,10 @@ impl App {
         if ctx.input(|i| i.viewport().close_requested()) && !self.leave && self.keeper.is_some() && self.project != self.saved {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.leaving = true;
+        }
+        let state = crate::tray::State::of(self.player.is_some(), self.recording_from().is_some());
+        if let Some(t) = &mut self.tray {
+            t.tell(state);
         }
         self.scripted(ctx);
     }

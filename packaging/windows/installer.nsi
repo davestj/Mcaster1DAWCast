@@ -57,6 +57,12 @@ Section "${TITLE}" PROGRAM
     File /r "${APP}\*.*"
     WriteUninstaller "$INSTDIR\Uninstall.exe"
     CreateShortcut "$SMPROGRAMS\${TITLE}.lnk" "$INSTDIR\${NAME}.exe"
+    ; On the desktop once: whoever deletes it doesn't get it back with the next version.
+    ReadRegStr $0 HKLM "Software\${NAME}" "DesktopShortcut"
+    ${If} $0 == ""
+        CreateShortcut "$DESKTOP\${TITLE}.lnk" "$INSTDIR\${NAME}.exe"
+        WriteRegStr HKLM "Software\${NAME}" "DesktopShortcut" "made"
+    ${EndIf}
 
     ; Recordings, projects and settings. Users may write here, and only here, so the program never has to ask for more rights.
     ; It holds no programs. S-1-5-32-545 are the users of this computer, in every language.
@@ -92,6 +98,7 @@ FunctionEnd
 Section "Uninstall"
     SetShellVarContext all
     Delete "$SMPROGRAMS\${TITLE}.lnk"
+    Delete "$DESKTOP\${TITLE}.lnk"
     ; By name: the folder may be one the user chose and keeps other things in.
     Delete "$INSTDIR\${NAME}.exe"
     Delete "$INSTDIR\fdk-aac.dll"

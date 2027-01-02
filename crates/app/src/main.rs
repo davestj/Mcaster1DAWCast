@@ -15,6 +15,7 @@ mod spectrum;
 #[cfg(test)]
 mod tests;
 mod timeline;
+mod tray;
 mod wave;
 
 use std::path::{Path, PathBuf};
@@ -30,6 +31,8 @@ pub struct Options {
     pub files: Vec<PathBuf>,
     /// Ids of plugins for the master.
     pub plugins: Vec<String>,
+    /// The icon in the tray also in a run for tests.
+    pub tray: bool,
     /// Save a picture of the window and quit.
     pub shot: Option<PathBuf>,
     /// Play silently for so many seconds, then report and quit.
@@ -121,6 +124,7 @@ fn options() -> Result<Options> {
             "--edit" => o.edit = true,
             "--mixer" => o.mixer = true,
             "--pick" => o.pick = true,
+            "--tray" => o.tray = true,
             "--lines" => o.lines = true,
             "--effect" => o.effects.push(next()?.parse()?),
             "--spectrum" => (o.edit, o.spectrum) = (true, true),
@@ -210,8 +214,11 @@ fn main() -> Result<()> {
         println!("{}: {:.2} s{l}", out.display(), project.length() as f64 / f64::from(project.rate));
         return Ok(());
     }
+    // The Dock wants a margin around the icon, other systems don't.
+    let icon: &[u8] = if cfg!(target_os = "macos") { include_bytes!("../../../assets/icon/icon-1024.png") } else { include_bytes!("../../../assets/icon/icon-256.png") };
+    let icon = eframe::icon_data::from_png_bytes(icon)?;
     let native = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size(o.size.unwrap_or([1280.0, 760.0])).with_min_inner_size([1040.0, 560.0]).with_active(o.shot.is_none() && o.play.is_none() && o.record.is_none()),
+        viewport: egui::ViewportBuilder::default().with_icon(icon).with_inner_size(o.size.unwrap_or([1280.0, 760.0])).with_min_inner_size([1040.0, 560.0]).with_active(o.shot.is_none() && o.play.is_none() && o.record.is_none()),
         ..Default::default()
     };
     let run = eframe::run_native(
@@ -226,7 +233,16 @@ fn main() -> Result<()> {
             let lines = if o.lines { project.automation.iter().map(|l| l.control).collect() } else { Vec::new() };
             let (mixer, effects) = (o.mixer, o.effects.iter().filter_map(|n| ours.get(*n).copied()).collect());
             let pick = o.pick.then_some(MASTER);
+            let scripted = o.play.is_some() || o.shot.is_some() || o.record.is_some();
+            let wanted = !scripted || o.tray;
             let mut app = app::App::new(o, project, sounds);
+            if wanted {
+                // Not every desktop has a place for it, and the program works without.
+                app.tray = tray::Tray::new(&cc.egui_ctx).map_err(|e| eprintln!("no icon in the tray: {e}")).ok();
+                if scripted {
+                    println!("icon in the tray: {}", app.tray.is_some());
+                }
+            }
             (app.mixer.open, app.mixer.effects) = (mixer, effects);
             app.mixer.picking = pick;
             lines.into_iter().for_each(|c| app.show_line(c));
