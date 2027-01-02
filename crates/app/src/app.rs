@@ -13,6 +13,7 @@ use eframe::egui::{self, Align, Layout, Panel, RichText, Ui, vec2};
 
 use crate::automate::Automation;
 use crate::batch::Batch;
+use crate::board::Board;
 use crate::controls::{self, Kind};
 use crate::keep::{self, Keeper, Mode, Rescue, Settings};
 use crate::record::Goes;
@@ -65,6 +66,7 @@ pub struct App {
     waiting: bool,
     /// Keep the playhead in sight. Off while someone looks at another place.
     pub follow: bool,
+    pub board: Board,
     rack: Rack,
     /// Everything installed, once it is known.
     plugins: Option<Vec<Found>>,
@@ -126,6 +128,7 @@ impl App {
             until: 0,
             waiting: options.play.is_some(),
             follow: true,
+            board: Board::default(),
             asking: options.ask,
             options,
             saved: project.clone(),
@@ -275,6 +278,13 @@ impl App {
         self.player.is_some()
     }
 
+    /// Where something new is heard in full, if the tracks are playing.
+    pub fn ahead(&self) -> Option<u64> {
+        #[cfg(test)]
+        if self.pretend { return Some(self.place) }
+        self.player.as_ref().filter(|_| self.wave.is_none()).map(Player::ahead)
+    }
+
     pub fn project_file(&self) -> Option<&Path> {
         self.file.as_deref()
     }
@@ -284,6 +294,7 @@ impl App {
     }
 
     pub fn start_player(&mut self) {
+        self.board.hush();
         let rack = self.rack.iter().filter(|(_, r)| r.status() == Status::Ready).map(|(i, r)| (*i, r.clone())).collect();
         let output = OutputSettings { device: self.recorder.settings.output.clone(), ..Default::default() };
         let (to, end) = (self.stretch().1, self.heard().length());
@@ -297,6 +308,7 @@ impl App {
     }
 
     pub fn stop(&mut self) {
+        self.board.hush();
         self.end_take();
         self.place = self.playhead();
         self.gaps += self.player.as_ref().map_or(0, Player::gaps);
@@ -393,6 +405,7 @@ impl App {
     fn load_missing(&mut self) {
         let files: Vec<_> = self.project.files().into_iter().filter(|f| !self.sounds.contains_key(&f.as_path().into())).collect();
         files.into_iter().for_each(|f| self.load(f));
+        self.load_pads();
     }
 
     /// The settings the plugins have right now, put into the project.
@@ -586,7 +599,8 @@ impl App {
                     self.loading -= 1;
                     let length = s.frames.len() as u64;
                     self.sounds.insert(file.as_path().into(), Arc::new(s));
-                    if !self.project.files().contains(&file) { self.put(&file, length) }
+                    let pad = self.board.reads.iter().position(|f| *f == file).map(|n| self.board.reads.remove(n)).is_some();
+                    if !pad && !self.project.files().contains(&file) { self.put(&file, length) }
                     self.after_history();
                 }
                 News::Loaded(_, Err(e)) => {
@@ -666,6 +680,8 @@ impl App {
             self.levels.iter_mut().for_each(|l| *l = (l.0 * 0.8, l.1 * 0.8));
             ctx.request_repaint_after(Duration::from_millis(if self.waiting || self.loading > 0 || self.recorder.busy() || self.levels[0].0 > 0.001 { 30 } else { 250 }));
         }
+        self.board.rest();
+        if self.board.sounds() { ctx.request_repaint() }
         self.watch_hands(ctx);
         self.watch_meters();
         self.keep_work();
@@ -810,6 +826,10 @@ impl App {
             }
         } else if let Some(seconds) = self.options.play && self.begun.elapsed().as_secs_f32() < 60.0 {
             let played = self.playhead() as f32 / self.project.rate as f32;
+            if self.options.hit.is_some_and(|h| played >= h) {
+                self.options.hit = None;
+                self.hit(0);
+            }
             if played < seconds && (self.player.is_some() || self.waiting) {
                 return;
             }

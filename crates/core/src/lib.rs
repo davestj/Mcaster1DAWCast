@@ -204,11 +204,14 @@ pub struct Project {
     /// What a listener can read about the episode.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub notes: String,
+    /// The buttons of the soundboard.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pads: Vec<Pad>,
 }
 
 impl Default for Project {
     fn default() -> Self {
-        Self { version: 1, rate: RATE, next: 1, tracks: Vec::new(), buses: Vec::new(), master_gain: 0.0, master: Vec::new(), automation: Vec::new(), tags: Tags::default(), chapters: Vec::new(), notes: String::new() }
+        Self { version: 1, rate: RATE, next: 1, tracks: Vec::new(), buses: Vec::new(), master_gain: 0.0, master: Vec::new(), automation: Vec::new(), tags: Tags::default(), chapters: Vec::new(), notes: String::new(), pads: Vec::new() }
     }
 }
 
@@ -346,7 +349,8 @@ impl Project {
         let mixed = !self.buses.is_empty() || self.tracks.iter().any(|t| !t.inserts.is_empty()) || self.master.iter().any(|i| i.format == PluginFormat::Mc1);
         // Those before 2.0.12 would lose chapters and empty tracks.
         let show = !self.chapters.is_empty() || !self.notes.is_empty() || self.tracks.iter().any(|t| t.role.is_some());
-        let p = Self { version: if show { 5 } else if !self.automation.is_empty() { 4 } else if mixed { 3 } else if edited { 2 } else { 1 }, ..self.clone() };
+        let board = !self.pads.is_empty() || self.tracks.iter().any(|t| t.role == Some(Role::Sounds));
+        let p = Self { version: if board { 6 } else if show { 5 } else if !self.automation.is_empty() { 4 } else if mixed { 3 } else if edited { 2 } else { 1 }, ..self.clone() };
         std::fs::write(&part, serde_json::to_vec_pretty(&p)?).with_context(|| format!("{} can't be written", file.display()))?;
         std::fs::rename(&part, file)?;
         Ok(())
@@ -355,7 +359,7 @@ impl Project {
     pub fn load(file: &Path) -> Result<Self> {
         let text = std::fs::read(file).with_context(|| format!("{} can't be read", file.display()))?;
         let mut p: Self = serde_json::from_slice(&text).context("this isn't a project of Mcaster1DAWCast 2")?;
-        ensure!((1..=5).contains(&p.version) && p.rate == RATE, "this project needs a newer version");
+        ensure!((1..=6).contains(&p.version) && p.rate == RATE, "this project needs a newer version");
         p.version = 1;
         Ok(p)
     }

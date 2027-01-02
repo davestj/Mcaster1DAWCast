@@ -223,6 +223,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 let text = match (app.project.tracks[i].talks(), app.project.tracks[i].inputs.is_empty()) {
                     (true, false) => "Press Record to begin",
                     (true, true) => "Choose a microphone on the right",
+                    _ if app.project.tracks[i].role == Some(dawcast_core::Role::Sounds) => "Play sounds on the right while the show runs",
                     _ => "Add music on the right",
                 };
                 painter.text(pos2(lane.left() + 24.0, lane.center().y), Align2::LEFT_CENTER, text, FontId::proportional(13.0), brand::MUTED);
@@ -393,5 +394,6 @@ pub fn keys(app: &mut App, ctx: &egui::Context) {
     if pressed(M::NONE, Key::S) { app.split() }
     if pressed(M::NONE, Key::F) { app.fit = true }
     if pressed(M::NONE, Key::C) { app.chapter_here() }
+    crate::board::keys(app, ctx);
     if pressed(M::NONE, Key::Delete) || pressed(M::NONE, Key::Backspace) { app.remove() }
 }

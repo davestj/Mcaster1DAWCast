@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::{Relaxed, SeqCst}};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -20,6 +20,8 @@ pub struct Player {
     problem: Arc<Mutex<Option<String>>>,
     thread: Option<JoinHandle<()>>,
     from: u64,
+    /// The first frame that isn't mixed yet.
+    ahead: Arc<AtomicU64>,
     late: u64,
     rate: u32,
     meters: Arc<Meters>,
@@ -34,7 +36,8 @@ impl Player {
         let project = Arc::new(Mutex::new(Arc::new(p.clone())));
         let (stop, problem) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(None)));
         let (ours, halt, trouble) = (project.clone(), stop.clone(), problem.clone());
-        let (rate, device) = (p.rate, output.rate);
+        let ahead = Arc::new(AtomicU64::new(from));
+        let (rate, device, next) = (p.rate, output.rate, ahead.clone());
         let thread = std::thread::Builder::new().name("mixing".into()).spawn(move || {
             let mut change = Resampler::new(rate, device, 2);
             let room = BLOCK * (device.div_ceil(rate) as usize) + 2;
@@ -44,6 +47,7 @@ impl Player {
                     std::thread::sleep(Duration::from_millis(2));
                     continue;
                 }
+                next.store(at + BLOCK as u64, SeqCst);
                 let p = ours.lock().unwrap_or_else(PoisonError::into_inner).clone();
                 let mut block = vec![0.0; BLOCK * 2];
                 // A plugin that fails is passed by, so the music goes on.
@@ -60,7 +64,7 @@ impl Player {
             }
         })?;
         output.play()?;
-        Ok(Self { output, project, stop, problem, thread: Some(thread), from, late, rate, meters })
+        Ok(Self { output, project, stop, problem, thread: Some(thread), from, ahead, late, rate, meters })
     }
 
     /// Faders, mutes and moved clips, heard after what is already on its way.
@@ -72,6 +76,12 @@ impl Player {
     pub fn position(&self) -> u64 {
         let played = self.output.position().unwrap_or(0.0).max(0.0) * f64::from(self.rate);
         self.from + (played as u64).saturating_sub(self.late)
+    }
+
+    /// From here on, what is put into the project now is heard in full. That is a little after what is heard right now.
+    pub fn ahead(&self) -> u64 {
+        // One block to spare, as the next one may begin before the change is there.
+        self.ahead.load(SeqCst) + BLOCK as u64
     }
 
     /// The place that is heard at a moment on the clock of recordings. Unknown until sound has started.

@@ -4,6 +4,7 @@
 mod app;
 mod automate;
 mod batch;
+mod board;
 mod brand;
 mod controls;
 mod effects;
@@ -32,6 +33,8 @@ pub struct Options {
     pub files: Vec<PathBuf>,
     /// Ids of plugins for the master.
     pub plugins: Vec<String>,
+    /// Play the first sound of the soundboard when the playhead is this many seconds on.
+    pub hit: Option<f32>,
     /// Open the windows of the plugins as soon as they are ready.
     pub window: bool,
     /// Begin with a new show.
@@ -132,6 +135,7 @@ fn options() -> Result<Options> {
             "--tray" => o.tray = true,
             "--podcast" => o.podcast = true,
             "--window" => o.window = true,
+            "--hit" => o.hit = Some(next()?.parse()?),
             "--lines" => o.lines = true,
             "--effect" => o.effects.push(next()?.parse()?),
             "--spectrum" => (o.edit, o.spectrum) = (true, true),
@@ -172,7 +176,7 @@ fn gather(o: &Options) -> Result<(Project, Sounds)> {
         p.add_file(&f, s.frames.len() as u64, 0);
         sounds.insert(f.as_path().into(), s);
     }
-    for f in p.files() {
+    for f in p.files().into_iter().chain(p.pads.iter().map(|b| b.file.clone())) {
         let key = f.as_path().into();
         if !sounds.contains_key(&key) {
             sounds.insert(key, Arc::new(Sound::load(&f, p.rate)?));

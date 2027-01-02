@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use anyhow::{Context, Result};
-use dawcast_core::Project;
+use dawcast_core::{Pad, Project};
 use serde::{Deserialize, Serialize};
 
 const NAME: &str = "Mcaster1DAWCaster";
@@ -72,6 +72,8 @@ pub struct Settings {
     pub channels: Vec<usize>,
     pub output: Option<String>,
     pub mode: Mode,
+    /// The soundboard a new show begins with.
+    pub pads: Vec<Pad>,
 }
 
 /// What the panel on the right is for. Never changes the project.
@@ -193,7 +195,7 @@ mod tests {
 
     #[test]
     fn settings_come_back_as_toml() {
-        let s = Settings { input: Some("Mic \"one\"".into()), channels: vec![0, 3], output: None, mode: Mode::Podcaster };
+        let s = Settings { input: Some("Mic \"one\"".into()), channels: vec![0, 3], output: None, mode: Mode::Podcaster, pads: vec![Pad { name: "Ding".into(), file: "/a/ding.wav".into() }] };
         s.save().unwrap();
         assert!(std::fs::read_to_string(base().join("Settings/settings.toml")).unwrap().contains("channels"));
         assert_eq!(Settings::load(), s);

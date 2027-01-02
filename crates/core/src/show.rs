@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What a podcast needs besides its sound: who is on which track, chapters and notes.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -12,11 +12,20 @@ pub enum Role {
     Host,
     Guest,
     Music,
+    /// What the soundboard plays.
+    Sounds,
+}
+
+/// A button of the soundboard.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pad {
+    pub name: String,
+    pub file: PathBuf,
 }
 
 impl Role {
     pub fn talks(self) -> bool {
-        self != Self::Music
+        matches!(self, Self::Host | Self::Guest)
     }
 }
 
@@ -82,6 +91,32 @@ impl Project {
         Some(id)
     }
 
+    /// The track of the soundboard, made if it isn't there.
+    pub fn board(&mut self) -> u64 {
+        let there = self.tracks.iter().find(|t| t.role == Some(Role::Sounds)).map(|t| t.id);
+        there.unwrap_or_else(|| self.add_track("Soundboard", Role::Sounds))
+    }
+
+    /// Plays a file on the track of the soundboard from a place on, over what is there. If this file sounds there
+    /// already, it fades out instead and `None` is returned.
+    pub fn hit(&mut self, file: &Path, length: u64, at: u64) -> Option<u64> {
+        let board = self.board();
+        let fade = u64::from(self.rate) / 5;
+        let clips = |p: &Self| p.tracks.iter().position(|t| t.id == board);
+        let n = clips(self)?;
+        let same = |c: &&mut Clip| c.source.file == file && c.start <= at && at + fade < c.end();
+        if let Some(c) = self.tracks[n].clips.iter_mut().find(same) {
+            (c.length, c.fade_out) = (at + fade - c.start, fade);
+            c.fit_fades();
+            return None;
+        }
+        let clip = self.new_clip(file, length, at);
+        let id = clip.id;
+        self.tracks[n].clips.push(clip);
+        self.tracks[n].clips.sort_by_key(|c| c.start);
+        Some(id)
+    }
+
     /// A second one at the same place isn't made.
     pub fn add_chapter(&mut self, at: u64, title: &str) -> bool {
         let n = self.chapters.partition_point(|c| c.at < at);
@@ -133,6 +168,24 @@ mod tests {
         assert_eq!(p.add_take(99, Path::new("c.wav"), 10, 0, 0), None);
         p.add_take(host, Path::new("c.wav"), 200_000, 0, 0);
         assert_eq!(p.tracks[0].clips.len(), 1, "covered clips are gone");
+    }
+
+    #[test]
+    fn pads_play_over_each_other_and_fade_out() {
+        let mut p = Project::default();
+        let (a, b) = (Path::new("a.wav"), Path::new("b.wav"));
+        assert!(p.hit(a, 480_000, 1_000).is_some() && p.hit(b, 96_000, 2_000).is_some());
+        assert_eq!((p.tracks.len(), p.tracks[0].clips.len(), p.tracks[0].clips[0].length), (1, 2, 480_000), "both sound in full");
+        assert_eq!(p.hit(a, 480_000, 49_000), None);
+        let c = &p.tracks[0].clips[0];
+        assert_eq!((c.length, c.fade_out), (57_600, 9_600), "fades out from where it was hit again");
+        assert!(p.hit(a, 480_000, 100_000).is_some(), "and can be played again");
+        p.pads.push(Pad { name: "a".into(), file: a.into() });
+        let file = std::env::temp_dir().join(format!("dawcast-pads-{}.dawcast", std::process::id()));
+        p.save(&file).unwrap();
+        assert!(std::fs::read_to_string(&file).unwrap().contains("\"version\": 6"));
+        assert_eq!(Project::load(&file).unwrap(), p);
+        std::fs::remove_file(&file).unwrap();
     }
 
     #[test]

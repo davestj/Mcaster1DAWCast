@@ -79,6 +79,11 @@ impl App {
         self.add_voice("Guest", Role::Guest, second, bus, &VOICE);
         let music = self.project.add_track("Music", Role::Music);
         self.add_links(music, &MUSIC, Some(bus));
+        if self.project.pads.is_empty() && !self.recorder.settings.pads.is_empty() {
+            self.project.pads.clone_from(&self.recorder.settings.pads);
+            self.project.board();
+            self.load_pads();
+        }
         if self.project.master.is_empty() { self.add_links(dawcast_core::MASTER, &MASTER, None) }
         self.target = Target { loudness: Some(WANTED), ..Target::new(Format::Mp3) };
         self.after_history();
@@ -237,6 +242,8 @@ fn show(app: &mut App, ui: &mut Ui) {
     {
         app.add_music(f);
     }
+
+    crate::board::show(app, ui);
 
     title(ui, "Chapters");
     let (mut gone, mut to) = (None, None);

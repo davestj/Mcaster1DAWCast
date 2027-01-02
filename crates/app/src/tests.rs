@@ -419,6 +419,8 @@ fn nothing_overlaps() {
             h.state_mut().project = lanes;
             h.state_mut().begin_show();
             h.state_mut().project.chapters = vec![dawcast_core::Chapter { at: 48_000, title: "One".into() }];
+            h.state_mut().project.pads = ["Applause from everyone", "Ding", "Intro", "Outro"].map(|n| dawcast_core::Pad { name: n.into(), file: n.into() }).into();
+            h.state_mut().project.board();
         } else {
             h.state_mut().recorder.settings.mode = crate::keep::Mode::Pro;
             h.state_mut().project = usual.clone();
@@ -929,4 +931,38 @@ fn moved_clips_catch() {
     h.run_steps(2);
     drag(&mut h, from + vec2(all.width() * 0.3, 0.0), from + vec2(all.width() * 0.5 + 4.0, 0.0));
     assert_eq!(clip(&h, 1).start, LENGTH / 2, "caught by the playhead");
+}
+
+/// Buttons and keys play sounds onto their track while the show runs, and fade them out.
+#[test]
+fn the_soundboard_plays_into_the_show() {
+    let mut h = window();
+    h.state_mut().begin_show();
+    let files = ["ding.wav", "claps.wav"].map(PathBuf::from);
+    for f in &files { h.state_mut().sounds.insert(f.as_path().into(), Arc::new(Sound::new(vec![[0.1; 2]; 96_000]))); }
+    h.state_mut().add_pads(files.to_vec());
+    h.run_steps(3);
+    let clips = |h: &Harness<'_, App>| h.state().project.tracks.iter().find(|t| t.role == Some(dawcast_core::Role::Sounds)).unwrap().clips.clone();
+    assert_eq!((h.state().project.tracks.len(), h.state().project.pads.len()), (6, 2));
+    press(&mut h, Modifiers::NONE, Key::Num1);
+    assert!(clips(&h).is_empty(), "while nothing plays, nothing is added");
+    h.state_mut().pretend = true;
+    h.state_mut().seek(48_000, true);
+    h.run_steps(2);
+    click_on(&mut h, "Play sound ding");
+    press(&mut h, Modifiers::NONE, Key::Num2);
+    assert_eq!(clips(&h).iter().map(|c| (c.source.name(), c.start, c.length)).collect::<Vec<_>>(), [("ding.wav".to_string(), 48_000, 96_000), ("claps.wav".to_string(), 48_000, 96_000)]);
+    h.state_mut().seek(60_000, true);
+    press(&mut h, Modifiers::NONE, Key::Num2);
+    let c = clips(&h);
+    assert_eq!((c.len(), c[1].length, c[1].fade_out), (2, 21_600, 9_600), "the same key fades it out");
+    h.state_mut().undo();
+    assert_eq!(clips(&h)[1].length, 96_000);
+    h.state_mut().pretend = false;
+    h.run_steps(2);
+    click_on(&mut h, "Remove sounds");
+    click_on(&mut h, "Remove sound ding");
+    click_on(&mut h, "Done removing");
+    assert_eq!((h.state().project.pads[0].name.as_str(), clips(&h).len()), ("claps", 2), "what was played stays");
+    press(&mut h, Modifiers::NONE, Key::Num9);
 }
