@@ -4,7 +4,16 @@
 
 mod compressor;
 mod equalizer;
+mod kit;
 mod limiter;
+mod pitch;
+mod rack;
+mod rooms;
+mod shine;
+mod spectral;
+mod studio;
+mod tubes;
+mod voice;
 
 pub use compressor::reduction;
 pub use equalizer::response;
@@ -15,6 +24,16 @@ pub trait Effect: Send {
     fn set(&mut self, values: &[f32]);
     /// Left and right in turns.
     fn process(&mut self, sound: &mut [f32]);
+    /// The same for one that listens to another track, whose sound is the key.
+    fn process_keyed(&mut self, sound: &mut [f32], _key: &[f32]) {
+        self.process(sound);
+    }
+    /// The place in the song of the next frame. Most don't care.
+    fn place(&mut self, _frame: i64) {}
+    /// What its window shows besides the knobs, such as notes.
+    fn sees(&self) -> [f32; 16] {
+        [0.0; 16]
+    }
     /// Forgets all sound so far.
     fn reset(&mut self);
     /// Frames by which the sound comes out later. Never changes.
@@ -34,6 +53,31 @@ pub enum Unit {
     Ms,
     Ratio,
     Plain,
+    /// From 0 to 100.
+    Percent,
+    Seconds,
+    Lufs,
+    /// Milliseconds in every minute.
+    PerMinute,
+    Semitones,
+    /// One of several, counted from 0.
+    Choice(&'static [&'static str]),
+}
+
+/// What an effect is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Kind {
+    Analyzer,
+    Channel,
+    Creative,
+    Delay,
+    Dynamics,
+    Enhancer,
+    Equalizer,
+    Pitch,
+    Restoration,
+    Reverb,
+    Studio,
 }
 
 impl Unit {
@@ -46,6 +90,12 @@ impl Unit {
             Self::Ms => format!("{v:.0} ms"),
             Self::Ratio => format!("{v:.1} : 1"),
             Self::Plain => format!("{v:.2}"),
+            Self::Percent => format!("{v:.0}%"),
+            Self::Seconds => format!("{v:.1} s"),
+            Self::Lufs => format!("{v:.1} LUFS"),
+            Self::PerMinute => format!("{v:+.1} ms/min"),
+            Self::Semitones => format!("{v:+.1} st"),
+            Self::Choice(of) => of.get(v.round().max(0.0) as usize).map_or_else(String::new, |s| (*s).into()),
         }
     }
 }
@@ -74,6 +124,7 @@ impl Param {
 
     pub fn value(&self, place: f32) -> f32 {
         let p = place.clamp(0.0, 1.0);
+        if let Unit::Choice(_) = self.unit { return (p * self.high).round() }
         if self.even() { self.low + p * (self.high - self.low) } else { self.low * (self.high / self.low).powf(p) }
     }
 }
@@ -83,17 +134,28 @@ pub struct About {
     pub name: &'static str,
     /// For places with little room.
     pub short: &'static str,
+    pub kind: Kind,
     pub about: &'static str,
+    /// It can listen to another track; this says to which.
+    pub keyed: Option<&'static str>,
     pub params: &'static [Param],
     /// Names with the values that differ from normal.
     pub presets: &'static [(&'static str, &'static [(usize, f32)])],
     pub new: fn(rate: f32) -> Box<dyn Effect>,
 }
 
-pub static ALL: [&About; 3] = [&equalizer::ABOUT, &compressor::ABOUT, &limiter::ABOUT];
+/// All of them, in the order of the list.
+pub fn all() -> impl Iterator<Item = &'static About> {
+    [&equalizer::ABOUT, &compressor::ABOUT, &limiter::ABOUT].into_iter().chain([&rack::GRAPHIC, &rack::DUAL, &rack::E530, &rack::AGC, &rack::C166, &rack::C266, &rack::C560, &rack::D520, &rack::V286, &rack::P676, &rack::P580, &rack::CONSOLE, &rack::S510])
+        .chain([&tubes::TUBE, &tubes::CASTER, &tubes::MODELER, &pitch::PRODUCER])
+        .chain([&rooms::R224, &rooms::R70, &rooms::R96, &rooms::R480, &rooms::VAULT, &pitch::DELAY])
+        .chain([&studio::SIGNAL_HILL, &studio::TIDEMARK_A, &studio::TIDEMARK_B, &studio::GRANITE, &pitch::KEYS_OF])
+        .chain([&shine::SONIC, &shine::D82, &shine::H82, &shine::L82, &shine::BASS])
+        .chain(voice::ALL)
+}
 
 pub fn find(id: &str) -> Option<&'static About> {
-    ALL.into_iter().find(|a| a.id == id)
+    all().find(|a| a.id == id)
 }
 
 impl About {

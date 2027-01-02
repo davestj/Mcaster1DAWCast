@@ -2,12 +2,14 @@
 //! The last one on a master: louder, but never over the ceiling, not even between the samples. After `Limiter.cpp` of the
 //! first Mcaster1DAWCast, which let go too early and could go over. This one looks ahead and stays down until the peak is out.
 
-use crate::{About, Effect, Param, Unit, db, gain, speed};
+use crate::{About, Effect, Kind, Param, Unit, db, gain, speed};
 
 pub static ABOUT: About = About {
     id: "mc1.dynamics.limiter",
     name: "MC1 Brickwall Limiter",
     short: "Limiter",
+    kind: Kind::Dynamics,
+    keyed: None,
     about: "Makes the whole mix louder and keeps every peak below the ceiling",
     params: &[
         Param { name: "Drive", unit: Unit::Db, low: 0.0, high: 24.0, normal: 0.0, about: "Louder before the ceiling. Two to six decibels are usual." },

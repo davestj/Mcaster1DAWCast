@@ -2,7 +2,7 @@
 //! Ten bands, after `fx_parametric_eq.h` of the first Mcaster1DAWCast. Each can also be moved and made wider now;
 //! where they start, it sounds the same as then. Formulas from the Audio EQ Cookbook by Robert Bristow-Johnson.
 
-use crate::{About, Effect, Param, Unit};
+use crate::{About, Effect, Kind, Param, Unit};
 
 pub const BANDS: usize = 10;
 
@@ -21,6 +21,8 @@ pub static ABOUT: About = About {
     id: "mc1.eq.parametric10",
     name: "MC1 10-Band Parametric EQ",
     short: "Equalizer",
+    kind: Kind::Equalizer,
+    keyed: None,
     about: "Ten bands to shape the sound, from rumble to air",
     params: &[
         level("Band 1"), level("Band 2"), level("Band 3"), level("Band 4"), level("Band 5"),

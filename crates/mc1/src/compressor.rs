@@ -2,12 +2,14 @@
 //! Gate, compressor and a limit, after `fx_compressor.h` of the first Mcaster1DAWCast. Different on purpose:
 //! the knee has no step at the threshold, the gate opens and closes softly, and the limit turns down instead of cutting off.
 
-use crate::{About, Effect, Param, Unit, db, gain, speed};
+use crate::{About, Effect, Kind, Param, Unit, db, gain, speed};
 
 pub static ABOUT: About = About {
     id: "mc1.dynamics.compressor",
     name: "MC1 Compressor / Gate / Limiter",
     short: "Compressor",
+    kind: Kind::Dynamics,
+    keyed: None,
     about: "Evens out loud and quiet, and closes in pauses",
     params: &[
         Param { name: "Input Gain", unit: Unit::Db, low: -24.0, high: 24.0, normal: 0.0, about: "Level before everything else" },
