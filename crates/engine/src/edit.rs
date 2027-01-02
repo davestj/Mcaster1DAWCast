@@ -21,6 +21,12 @@ pub fn prepare(p: &Project, sounds: &mut Sounds) {
     sounds.retain(|s, _| s.edits.is_empty() || used.contains(&s));
 }
 
+/// How much louder a part can be, in thousandths of a decibel, when its highest peak goes to -1 dB. `None` for silence.
+pub fn room(part: &[[f32; 2]]) -> Option<i32> {
+    let peak = part.iter().flatten().fold(0.0f32, |p, s| p.max(s.abs()));
+    (peak > 1e-5).then(|| (-1_000.0 - 20_000.0 * peak.log10()).floor() as i32)
+}
+
 fn after(s: &Source, edits: usize) -> Source {
     Source { file: s.file.clone(), edits: s.edits[..edits].to_vec() }
 }
@@ -86,6 +92,10 @@ fn apply(frames: &mut Frames, e: &Edit, piece: Frames) {
         Change::Reverse => range.reverse(),
         Change::FadeIn => range.iter_mut().enumerate().for_each(|(i, f)| scale(f, curve(i, all))),
         Change::FadeOut => range.iter_mut().enumerate().for_each(|(i, f)| scale(f, curve(all - 1 - i, all))),
+        Change::Band { low, high, gain } => {
+            let by = if gain == i32::MIN { 0.0 } else { 10f32.powf(gain as f32 / 20_000.0) };
+            crate::spectrum::change_band(frames, from..to, low as f32..high as f32, by);
+        }
         Change::Center => {
             let middle = [0, 1].map(|side| (range.iter().map(|f| f64::from(f[side])).sum::<f64>() / all.max(1) as f64) as f32);
             range.iter_mut().for_each(|f| *f = [f[0] - middle[0], f[1] - middle[1]]);

@@ -7,24 +7,29 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dawcast_core::{History, Piece, Project};
-use dawcast_engine::{Format as FileFormat, Loudness, OutputSettings, Player, Rack, Sound, Sounds, Target, export, launch, prepare};
+use dawcast_engine::{Format as FileFormat, Loudness, OutputSettings, Player, Rack, Sound, Sounds, Steps, Target, Job, batch, export, launch, measure, prepare};
 use dawcast_host::{Format, Found, Status};
 use eframe::egui::{self, Align, Layout, Panel, RichText, Ui, vec2};
 
+use crate::batch::Batch;
 use crate::controls::{self, Kind};
 use crate::keep::{self, Keeper, Rescue, Settings};
 use crate::record::Recorder;
+use crate::spectrum::Spectrum;
 use crate::wave::{self, Wave};
 use crate::{Options, brand, timeline};
 
 const LANDR: &str = "aufx:Mstr:LNDR";
-const FILES: [&str; 11] = ["wav", "aif", "aiff", "flac", "mp3", "m4a", "aac", "ogg", "oga", "opus", "mp4"];
+pub const FILES: [&str; 11] = ["wav", "aif", "aiff", "flac", "mp3", "m4a", "aac", "ogg", "oga", "opus", "mp4"];
 
 enum News {
     Loaded(PathBuf, anyhow::Result<Sound>),
     Plugins(Vec<Found>),
     Exporting(f32),
+    Measured(String),
     Exported(PathBuf, anyhow::Result<Option<Loudness>>),
+    /// Files that were made, and what went wrong with the others.
+    Batch(usize, Vec<String>),
 }
 
 pub struct App {
@@ -45,6 +50,8 @@ pub struct App {
     /// The clip that is open in the wave editor.
     pub wave: Option<Wave>,
     pub clipboard: Option<Piece>,
+    pub spectrum: Spectrum,
+    pub batch: Option<Batch>,
     place: u64,
     player: Option<Player>,
     /// Where playing ends in the wave editor.
@@ -60,7 +67,7 @@ pub struct App {
     loading: usize,
     exporting: Option<f32>,
     /// What the next export makes, and whether its window is open.
-    target: Target,
+    pub target: Target,
     asking: bool,
     /// The project before the tags were typed.
     untagged: Option<Project>,
@@ -118,6 +125,8 @@ impl App {
             fit: true,
             wave: None,
             clipboard: None,
+            spectrum: Spectrum::default(),
+            batch: None,
             place: 0,
             player: None,
             rack: Rack::new(),
@@ -346,7 +355,7 @@ impl App {
     }
 
     /// The settings the plugins have right now, put into the project.
-    fn keep_settings(&mut self) {
+    pub fn keep_settings(&mut self) {
         for i in &mut self.project.master {
             if let Some(s) = self.rack.get(&i.id).filter(|r| r.status() == Status::Ready).and_then(|r| r.state().ok()) {
                 i.keep(&s);
@@ -387,64 +396,48 @@ impl App {
         });
     }
 
+    pub fn exports(&self) -> bool {
+        self.exporting.is_some()
+    }
+
+    /// Loudness of some frames of a sound, shown in the line at the bottom when it is known.
+    pub fn start_measuring(&mut self, sound: Arc<Sound>, frames: std::ops::Range<usize>) {
+        self.say("Measuring");
+        let to = self.news.0.clone();
+        std::thread::spawn(move || {
+            let text = match measure(sound.frames.get(frames).unwrap_or_default()) {
+                Ok((Some(l), peak)) => format!("{l:.1} LUFS, true peak {peak:.1} dB"),
+                Ok((None, peak)) => format!("Too quiet or too short for its loudness, true peak {peak:.1} dB"),
+                Err(e) => format!("It can't be measured: {e}"),
+            };
+            to.send(News::Measured(text))
+        });
+    }
+
+    pub fn start_batch(&mut self, jobs: Vec<Job>, steps: Steps, folder: PathBuf) {
+        self.exporting = Some(0.0);
+        self.stop = Arc::default();
+        let (to, sounds, target, stop) = (self.news.0.clone(), self.sounds.clone(), self.target.clone(), self.stop.clone());
+        std::thread::spawn(move || {
+            let all = batch(&jobs, &sounds, &steps, &target, &folder, |part| to.send(News::Exporting(part)).is_ok() && !stop.load(Relaxed));
+            let bad = all.iter().filter_map(|(name, r)| r.as_ref().err().map(|e| format!("{name}: {e:#}"))).collect();
+            to.send(News::Batch(all.iter().filter(|a| a.1.is_ok()).count(), bad))
+        });
+    }
+
     /// The window with everything about the file to come.
     fn ask(&mut self, ctx: &egui::Context) {
-        let (mut open, mut go) = (true, false);
+        let (mut open, mut go, mut many) = (true, false, false);
         egui::Window::new("Export").open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
             ui.set_width(430.0);
             let before = self.project.clone();
             let t = &mut self.target;
             egui::Grid::new("format").num_columns(2).spacing([14.0, 9.0]).show(ui, |ui| {
-                let line = |ui: &mut Ui, name: &str| { ui.label(brand::heading(name, 13.0)); };
-                line(ui, "Format");
-                let r = egui::ComboBox::from_id_salt("format").width(230.0).selected_text(t.format.name()).show_ui(ui, |ui| {
-                    for f in FileFormat::ALL {
-                        ui.selectable_value(&mut t.format, *f, f.name()).on_hover_text(f.about());
-                    }
-                });
-                brand::name(ui, &r.response, "Format");
-                r.response.on_hover_text("The kind of file");
-                t.fit();
-                ui.end_row();
-                ui.label("");
-                ui.add(egui::Label::new(RichText::new(t.format.about()).color(brand::MUTED)).wrap());
-                ui.end_row();
-                if t.format.depths().is_empty() {
-                    line(ui, "Quality");
-                    let r = egui::ComboBox::from_id_salt("quality").width(230.0).selected_text(format!("{} kbps", t.kbps)).show_ui(ui, |ui| {
-                        for k in t.format.bit_rates() {
-                            ui.selectable_value(&mut t.kbps, *k, format!("{k} kbps"));
-                        }
-                    });
-                    brand::name(ui, &r.response, "Quality");
-                    r.response.on_hover_text("More sounds better and makes a larger file");
-                } else {
-                    line(ui, "Bits");
-                    ui.horizontal(|ui| {
-                        for d in t.format.depths() {
-                            let name = if d.bits() == 32 { "32 float".into() } else { d.bits().to_string() };
-                            ui.selectable_value(&mut t.depth, *d, name).on_hover_text("24 for mastering, 16 for CD");
-                        }
-                    });
-                }
-                ui.end_row();
-                line(ui, "Sample rate");
-                ui.horizontal(|ui| {
-                    for r in t.format.rates() {
-                        ui.selectable_value(&mut t.rate, *r, format!("{} kHz", f64::from(*r) / 1000.0)).on_hover_text("48 kHz is the rate of the project, 44.1 kHz the one of CDs");
-                    }
-                });
-                ui.end_row();
-                line(ui, "Loudness");
-                ui.horizontal(|ui| {
-                    for (name, l, tip) in [("As it is", None, "Leave the level of the mix alone"), ("-14", Some(-14.0), "LUFS, for music on streaming services"), ("-16", Some(-16.0), "LUFS, for podcasts"), ("-23", Some(-23.0), "LUFS, for radio and TV in Europe; -24 in America is close")] {
-                        ui.selectable_value(&mut t.loudness, l, name).on_hover_text(tip);
-                    }
-                });
-                ui.end_row();
+                format_rows(ui, t);
                 if !t.format.has_tags() {
                     return;
                 }
+                let line = |ui: &mut Ui, name: &str| { ui.label(brand::heading(name, 13.0)); };
                 let tags = &mut self.project.tags;
                 for (name, text) in [("Title", &mut tags.title), ("Artist", &mut tags.artist), ("Album or show", &mut tags.album), ("Year", &mut tags.year), ("Genre", &mut tags.genre), ("Comment", &mut tags.comment)] {
                     line(ui, name);
@@ -475,9 +468,14 @@ impl App {
             }
             ui.add_space(10.0);
             let b = egui::Button::new(brand::heading("Export", 14.0).color(brand::NAVY)).fill(brand::GOLD);
-            go = ui.add_sized([ui.available_width(), 34.0], b).on_hover_text("Choose where to save it, then make the file").clicked();
+            go = ui.add_enabled(self.project.length() > 0, b.min_size(vec2(ui.available_width(), 34.0))).on_hover_text("Choose where to save it, then make the file").on_disabled_hover_text("There is nothing in the project yet").clicked();
+            ui.add_space(4.0);
+            many = ui.add_sized([ui.available_width(), 28.0], egui::Button::new("Many files at once")).on_hover_text("Convert, normalize or master a whole list of files").clicked();
         });
-        self.asking = open;
+        self.asking = open && !many;
+        if many {
+            self.batch = Some(Batch::default());
+        }
         if go {
             self.export();
         }
@@ -526,6 +524,16 @@ impl App {
                     self.complain(format!("{e:#}"));
                 }
                 News::Plugins(all) => self.plugins = Some(all.into_iter().filter(|f| !f.instrument).collect()),
+                News::Batch(made, bad) => {
+                    self.exporting = None;
+                    let made = if made == 1 { "1 file was made".into() } else { format!("{made} files were made") };
+                    match bad.first() {
+                        _ if self.stop.load(Relaxed) => self.say(format!("Stopped. {made}.")),
+                        Some(b) => self.complain(format!("{made}, {} failed. {b}", bad.len())),
+                        None => self.say(format!("{made}.")),
+                    }
+                }
+                News::Measured(text) => self.say(text),
                 News::Exporting(part) => self.exporting = Some(part),
                 News::Exported(file, done) => {
                     self.exporting = None;
@@ -738,7 +746,7 @@ impl App {
             self.devices(ui);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let gold = egui::Button::new(brand::heading("Export", 14.0).color(brand::NAVY)).fill(brand::GOLD).min_size(vec2(74.0, 32.0));
-                let ready = self.exporting.is_none() && self.loading == 0 && self.project.length() > 0;
+                let ready = self.exporting.is_none() && self.loading == 0;
                 if ui.add_enabled(ready, gold).on_hover_text("Save the finished mix, with all plugins, as WAV, MP3, M4A, FLAC and more").clicked() {
                     self.asking = true;
                 }
@@ -901,6 +909,58 @@ impl App {
         if self.asking {
             self.ask(&ctx);
         }
+        self.batch_window(&ctx);
         self.questions(&ctx);
     }
+}
+
+/// Everything about the kind of file, as rows of a grid with two columns.
+pub fn format_rows(ui: &mut Ui, t: &mut Target) {
+    let line = |ui: &mut Ui, name: &str| { ui.label(brand::heading(name, 13.0)); };
+    line(ui, "Format");
+    let r = egui::ComboBox::from_id_salt("format").width(230.0).selected_text(t.format.name()).show_ui(ui, |ui| {
+        for f in FileFormat::ALL {
+            ui.selectable_value(&mut t.format, *f, f.name()).on_hover_text(f.about());
+        }
+    });
+    brand::name(ui, &r.response, "Format");
+    r.response.on_hover_text("The kind of file");
+    t.fit();
+    ui.end_row();
+    ui.label("");
+    ui.add(egui::Label::new(RichText::new(t.format.about()).color(brand::MUTED)).wrap());
+    ui.end_row();
+    if t.format.depths().is_empty() {
+        line(ui, "Quality");
+        let r = egui::ComboBox::from_id_salt("quality").width(230.0).selected_text(format!("{} kbps", t.kbps)).show_ui(ui, |ui| {
+            for k in t.format.bit_rates() {
+                ui.selectable_value(&mut t.kbps, *k, format!("{k} kbps"));
+            }
+        });
+        brand::name(ui, &r.response, "Quality");
+        r.response.on_hover_text("More sounds better and makes a larger file");
+    } else {
+        line(ui, "Bits");
+        ui.horizontal(|ui| {
+            for d in t.format.depths() {
+                let name = if d.bits() == 32 { "32 float".into() } else { d.bits().to_string() };
+                ui.selectable_value(&mut t.depth, *d, name).on_hover_text("24 for mastering, 16 for CD");
+            }
+        });
+    }
+    ui.end_row();
+    line(ui, "Sample rate");
+    ui.horizontal(|ui| {
+        for r in t.format.rates() {
+            ui.selectable_value(&mut t.rate, *r, format!("{} kHz", f64::from(*r) / 1000.0)).on_hover_text("48 kHz is the rate of the project, 44.1 kHz the one of CDs");
+        }
+    });
+    ui.end_row();
+    line(ui, "Loudness");
+    ui.horizontal(|ui| {
+        for (name, l, tip) in [("As it is", None, "Leave the level of the mix alone"), ("-14", Some(-14.0), "LUFS, for music on streaming services"), ("-16", Some(-16.0), "LUFS, for podcasts"), ("-23", Some(-23.0), "LUFS, for radio and TV in Europe; -24 in America is close")] {
+            ui.selectable_value(&mut t.loudness, l, name).on_hover_text(tip);
+        }
+    });
+    ui.end_row();
 }

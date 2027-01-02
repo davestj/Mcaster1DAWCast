@@ -33,6 +33,8 @@ pub enum Change {
     Reverse,
     FadeIn,
     FadeOut,
+    /// Only what lies between two frequencies, in hertz; `gain` as above, and `i32::MIN` takes it away.
+    Band { low: u32, high: u32, gain: i32 },
     /// Takes away a constant offset, separately on each side.
     Center,
     /// Puts `length` frames of another sound, from its frame `from` on, before `at`.
@@ -68,6 +70,37 @@ impl Source {
     }
 }
 
+/// A place in a sound, or a region when it has a length. Counted like `Clip::offset`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Mark {
+    pub at: u64,
+    pub length: u64,
+    pub name: String,
+}
+
+/// Frames that come in before `at` move marks on.
+fn open(marks: &mut [Mark], at: u64, length: u64) {
+    for m in marks {
+        if m.at >= at {
+            m.at += length;
+        } else if m.at + m.length > at {
+            m.length += length;
+        }
+    }
+}
+
+/// Marks inside of what is deleted go with it.
+fn close(marks: &mut Vec<Mark>, at: u64, length: u64) {
+    let end = at + length;
+    let moved = |p: u64| if p <= at { p } else { p.max(end) - length };
+    marks.retain_mut(|m| {
+        let (from, to) = (moved(m.at), moved(m.at + m.length));
+        let keep = if m.length == 0 { m.at < at || m.at >= end } else { from < to };
+        (m.at, m.length) = (from, to - from);
+        keep
+    });
+}
+
 /// Copied sound.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Piece {
@@ -93,6 +126,9 @@ impl Project {
             return false;
         }
         c.source.edits.push(Edit { at: c.offset + at, length, change });
+        if gone > 0 {
+            close(&mut c.marks, c.offset + at, gone);
+        }
         c.length -= gone;
         c.fit_fades();
         true
@@ -106,6 +142,7 @@ impl Project {
         let same = c.source.file == own.file && c.source.edits.starts_with(&own.edits);
         let origin = if same { Origin::Own(own.edits.len()) } else { Origin::Other(own.clone()) };
         c.source.edits.push(Edit { at: c.offset + at.min(c.length), length: piece.length, change: Change::Insert { origin, from: piece.from } });
+        open(&mut c.marks, c.offset + at.min(c.length), piece.length);
         c.length += piece.length;
         let new = c.end();
         let next = t.clips.iter().filter(|c| c.id != clip && c.start >= old).map(|c| c.start).min();
@@ -155,6 +192,18 @@ mod tests {
         let c = &p.tracks[0].clips;
         assert_eq!((c[0].end(), c[1].start, c[1].length), (6_100, 6_100, 5_000));
         assert!(c[1].source.edits.is_empty(), "the other half stays as it was");
+    }
+
+    #[test]
+    fn marks_move_with_the_sound() {
+        let (mut p, clip) = one();
+        let mark = |at, length| Mark { at, length, name: String::new() };
+        p.clip_mut(clip).unwrap().marks = vec![mark(100, 0), mark(2_000, 0), mark(1_500, 1_000), mark(1_900, 200), mark(5_000, 300)];
+        p.edit(clip, 1_800, 400, Change::Delete);
+        let now = |p: &Project| p.tracks[0].clips[0].marks.iter().map(|m| (m.at, m.length)).collect::<Vec<_>>();
+        assert_eq!(now(&p), [(100, 0), (1_500, 600), (4_600, 300)]);
+        p.paste(clip, 1_600, &Piece { source: Path::new("b.wav").into(), from: 0, length: 50 });
+        assert_eq!(now(&p), [(100, 0), (1_500, 650), (4_650, 300)]);
     }
 
     #[test]

@@ -157,6 +157,11 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 }
                 painter.rect_filled(rect, 6.0, if chosen { brand::WHITE } else { brand::ACCENT_BG });
                 outline(app, &painter, &c, rect, seen, heard);
+                for m in c.marks.iter().filter(|m| (c.offset..c.offset + c.length).contains(&m.at)) {
+                    let at = x(c.start + m.at - c.offset);
+                    painter.vline(at, rect.top() + 2.0..=rect.bottom() - 2.0, Stroke::new(1.0, brand::NAVY));
+                    painter.rect_filled(Rect::from_min_size(pos2(at, rect.bottom() - 9.0), vec2(7.0, 6.0)), 1.0, if m.length > 0 { brand::CYAN } else { brand::GOLD });
+                }
                 // Outside the fades it is as loud as it was.
                 let bend = |from: f32, to: f32, flip: bool| -> Vec<Pos2> {
                     (0..=20).map(|i| {

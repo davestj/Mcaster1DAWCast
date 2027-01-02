@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The wave editor: one clip, as large as the window, down to single samples.
 
-use dawcast_core::{Change, Clip, Piece, RATE, SHORTEST};
-use dawcast_engine::{PEAK, Sound};
+use dawcast_core::{Change, Clip, Mark, Piece, RATE, SHORTEST};
+use dawcast_engine::{PEAK, Sound, room};
 use eframe::egui::{self, Align, Align2, FontId, Key, Layout, Pos2, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 
 use crate::app::App;
-use crate::{brand, timeline};
+use crate::batch::Batch;
+use crate::{brand, spectrum, timeline};
 
 const RULER: f32 = 28.0;
 const EDGE: f32 = 10.0;
-/// Highest level after Normalize, in thousandths of a decibel. A little room keeps MP3 and the like from clipping.
-const CEILING: f32 = -1_000.0;
+/// The row with the flags of marks.
+const FLAGS: f32 = 20.0;
 
 /// All frames here are counted from the beginning of the clip.
 pub struct Wave {
@@ -22,13 +23,19 @@ pub struct Wave {
     pub chosen: Option<(u64, u64)>,
     /// The side of the selection that stays while the other is dragged.
     anchor: u64,
+    /// Show frequencies instead of the wave, and the ones that are selected, in hertz.
+    pub spectral: bool,
+    pub band: Option<(f32, f32)>,
+    /// The mark that was clicked, and whether its name was changed since.
+    pub mark: Option<usize>,
+    renamed: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum Tool { Copy, Cut, Paste, Delete, Keep, Silence, Normalize, Quieter, Louder, Reverse, FadeIn, FadeOut, Center, Zero }
+pub enum Tool { Copy, Cut, Paste, Delete, Keep, Silence, Normalize, Quieter, Louder, Reverse, FadeIn, FadeOut, Center, Zero, Mark, Measure }
 
 impl Tool {
-    const ALL: [(Self, &str, &str); 14] = [
+    const ALL: [(Self, &str, &str); 16] = [
         (Self::Cut, "Cut", "Take the selection out and keep it for Paste (Cmd+X)"),
         (Self::Copy, "Copy", "Keep the selection for Paste (Cmd+C)"),
         (Self::Paste, "Paste", "Put in what was copied, at the playhead or in place of the selection (Cmd+V)"),
@@ -43,11 +50,20 @@ impl Tool {
         (Self::Reverse, "Reverse", "Play it backwards. Without a selection, the whole clip."),
         (Self::Center, "Center", "Remove a constant offset (DC), which some sound cards add. Without a selection, the whole clip."),
         (Self::Zero, "To zero", "Move both ends of the selection to where the wave crosses zero, so that cuts don't click (Z)"),
+        (Self::Mark, "Mark", "Set a mark at the playhead, or make the selection a region (M)"),
+        (Self::Measure, "Measure", "Loudness and true peak of the selection or the whole clip, shown at the bottom"),
     ];
 
     /// The others work on the whole clip when nothing is selected.
     fn needs_selection(self) -> bool {
         matches!(self, Self::Copy | Self::Cut | Self::Delete | Self::Keep | Self::Silence | Self::FadeIn | Self::FadeOut | Self::Zero)
+    }
+}
+
+impl Tool {
+    /// What can be done to only some frequencies.
+    fn takes_band(self) -> bool {
+        matches!(self, Self::Silence | Self::Quieter | Self::Louder | Self::Mark)
     }
 }
 
@@ -66,7 +82,7 @@ impl App {
         if self.clip(clip).is_some() {
             self.stop();
             self.chosen = Some(clip);
-            self.wave = Some(Wave { clip, zoom: 50.0, scroll: 0.0, fit: true, chosen: None, anchor: 0 });
+            self.wave = Some(Wave { clip, zoom: 50.0, scroll: 0.0, fit: true, chosen: None, anchor: 0, spectral: false, band: None, mark: None, renamed: false });
         }
     }
 
@@ -93,6 +109,15 @@ impl App {
         if tool.needs_selection() && chosen.is_none() {
             return self.say("Drag over the wave to select something first");
         }
+        let band = w.band.filter(|_| w.spectral && chosen.is_some());
+        if band.is_some() && !tool.takes_band() {
+            return self.say("This works on all frequencies. Drag from top to bottom, or use Silence, -3 dB and +3 dB.");
+        }
+        let gain = |gain: i32| match band {
+            Some((low, high)) => Change::Band { low: low.round() as u32, high: high.round() as u32, gain },
+            None if gain == i32::MIN => Change::Silence,
+            None => Change::Gain(gain),
+        };
         let (from, to) = chosen.unwrap_or((0, c.length));
         let length = to - from;
         let select = |app: &mut Self, s: Option<(u64, u64)>| if let Some(w) = &mut app.wave { w.chosen = s };
@@ -143,20 +168,33 @@ impl App {
             Tool::Normalize => {
                 let Some(s) = self.sounds.get(&c.source) else { return };
                 let range = s.frames.get((c.offset + from) as usize..((c.offset + to) as usize).min(s.frames.len())).unwrap_or_default();
-                let peak = range.iter().flatten().fold(0.0f32, |p, s| p.max(s.abs()));
-                if peak < 1e-5 {
-                    return self.say("There is only silence");
-                }
-                let gain = (CEILING - 20_000.0 * peak.log10()).floor() as i32;
+                let Some(gain) = room(range) else { return self.say("There is only silence") };
                 if gain.abs() < 2 {
                     return self.say("It is as loud as possible already");
                 }
                 Change::Gain(gain)
             }
+            Tool::Mark => {
+                let (at, length) = chosen.map_or_else(|| (self.inside(&c), 0), |_| (from, length));
+                self.remember();
+                let Some(c) = self.project.clip_mut(id) else { return };
+                let n = c.marks.iter().filter(|m| (m.length > 0) == (length > 0)).count() + 1;
+                let name = format!("{} {n}", if length > 0 { "Region" } else { "Mark" });
+                c.marks.push(Mark { at: c.offset + at, length, name });
+                let last = c.marks.len() - 1;
+                if let Some(w) = &mut self.wave { (w.mark, w.renamed) = (Some(last), false) }
+                return self.say("Type its name at the top, if you like");
+            }
+            Tool::Measure => {
+                if let Some(s) = self.sounds.get(&c.source).cloned() {
+                    self.start_measuring(s, (c.offset + from) as usize..(c.offset + to) as usize);
+                }
+                return;
+            }
             Tool::Delete => Change::Delete,
-            Tool::Silence => Change::Silence,
-            Tool::Quieter => Change::Gain(-3_000),
-            Tool::Louder => Change::Gain(3_000),
+            Tool::Silence => gain(i32::MIN),
+            Tool::Quieter => gain(-3_000),
+            Tool::Louder => gain(3_000),
             Tool::Reverse => Change::Reverse,
             Tool::FadeIn => Change::FadeIn,
             Tool::FadeOut => Change::FadeOut,
@@ -200,12 +238,13 @@ pub fn keys(app: &mut App, ctx: &egui::Context) {
     let pressed = |m: M, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
     let whole = app.wave.as_ref().and_then(|w| app.clip(w.clip)).map_or(0, |c| c.length);
     if pressed(M::COMMAND, Key::A) && let Some(w) = &mut app.wave { w.chosen = Some((0, whole)) }
+    if pressed(M::NONE, Key::M) { app.use_tool(Tool::Mark) }
     if pressed(M::NONE, Key::Z) { app.use_tool(Tool::Zero) }
     if pressed(M::NONE, Key::F) && let Some(w) = &mut app.wave { w.fit = true }
     if pressed(M::NONE, Key::Delete) || pressed(M::NONE, Key::Backspace) { app.use_tool(Tool::Delete) }
     if pressed(M::NONE, Key::Escape) {
         match &mut app.wave {
-            Some(w) if w.chosen.is_some() => w.chosen = None,
+            Some(w) if w.chosen.is_some() => (w.chosen, w.band) = (None, None),
             _ => app.close_wave(),
         }
     }
@@ -216,9 +255,11 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     // Undo may have taken the clip away.
     let Some(c) = app.clip(w.clip).cloned() else { return };
     w.chosen = w.chosen.map(|(a, b)| (a, b.min(c.length))).filter(|(a, b)| a < b);
-    let chosen = w.chosen;
+    w.mark = w.mark.filter(|m| *m < c.marks.len());
+    let (chosen, band) = (w.chosen, w.band.filter(|_| w.spectral && w.chosen.is_some()));
+    let (mark, mut spectral) = (w.mark, w.spectral);
     app.wave = Some(w);
-    let (mut close, mut tool) = (false, None);
+    let (mut close, mut tool, mut regions) = (false, None, false);
     egui::Frame::new().fill(brand::LIGHT).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
         ui.horizontal(|ui| {
             let b = egui::Button::new(brand::heading("Tracks", 13.5).color(brand::WHITE)).fill(brand::CORP_BLUE).min_size(vec2(74.0, 28.0));
@@ -230,14 +271,27 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     None => format!("{:.3} s", s(c.length)),
                 };
                 ui.label(RichText::new(text).monospace().size(13.0)).on_hover_text("The selection, or the whole clip");
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| { ui.add(egui::Label::new(brand::heading(&c.source.name(), 15.0)).truncate()); });
+                if let Some((low, high)) = band {
+                    ui.label(RichText::new(format!("{low:.0} to {high:.0} Hz,")).monospace().size(13.0)).on_hover_text("The selected frequencies. Silence, -3 dB and +3 dB change only these.");
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    for (on, name, tip) in [(false, "Wave", "Show the wave"), (true, "Spectrum", "Show the frequencies over time, high ones at the top. Drag a box to select some of them.")] {
+                        if ui.add(egui::Button::selectable(spectral == on, name).min_size(vec2(0.0, 28.0))).on_hover_text(tip).clicked() { spectral = on }
+                    }
+                    let any = c.marks.iter().any(|m| m.length > 0);
+                    regions = ui.add_enabled(any, egui::Button::new("Export regions").min_size(vec2(0.0, 28.0))).on_hover_text("Make a file of each region").on_disabled_hover_text("Select something and press Mark to make a region").clicked();
+                    match mark {
+                        Some(m) => app.mark_name(ui, c.id, m),
+                        None => { ui.add(egui::Label::new(brand::heading(&c.source.name(), 15.0)).truncate()); }
+                    }
+                });
             });
         });
         ui.add_space(3.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
             for (t, name, tip) in Tool::ALL {
-                let on = match t { Tool::Paste => app.clipboard.is_some(), _ => chosen.is_some() || !t.needs_selection() };
+                let on = match t { Tool::Paste => app.clipboard.is_some(), _ => chosen.is_some() || !t.needs_selection() } && (band.is_none() || t.takes_band());
                 if ui.add_enabled(on, egui::Button::new(name).min_size(vec2(0.0, 28.0))).on_hover_text(brand::keys(tip)).on_disabled_hover_text(brand::keys(tip)).clicked() {
                     tool = Some(t);
                 }
@@ -246,6 +300,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     });
     if close {
         return app.close_wave();
+    }
+    if let Some(w) = &mut app.wave { w.spectral = spectral }
+    if regions {
+        app.batch = Some(Batch::regions(c.id));
     }
     if let Some(t) = tool {
         app.use_tool(t);
@@ -276,7 +334,8 @@ fn area(app: &mut App, ui: &mut Ui) {
     let frame = |x: f32| (((scroll + f64::from(x - left) / zoom).max(0.0) * rate).round() as u64).min(c.length);
 
     let ruler = Rect::from_min_size(area.min, vec2(area.width(), RULER));
-    let waves = Rect::from_min_max(pos2(area.left(), ruler.bottom()), area.max);
+    let flags = Rect::from_min_size(ruler.left_bottom(), vec2(area.width(), FLAGS));
+    let waves = Rect::from_min_max(pos2(area.left(), flags.bottom()), area.max);
     let painter = ui.painter().with_clip_rect(area);
     painter.rect_filled(ruler, 0.0, brand::NAVY);
     timeline::marks(&painter, ruler, left, w.zoom, scroll);
@@ -286,18 +345,25 @@ fn area(app: &mut App, ui: &mut Ui) {
         app.seek(c.start + frame(p.x), !r.dragged() || r.drag_stopped());
     }
     let r = ui.interact(waves, ui.scope_id().with("wave"), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::Text);
-    brand::name(ui, &r, "Wave");
+    brand::name(ui, &r, "Sound wave");
     let held = |at: f32| w.chosen.and_then(|(a, b)| if (x(a) - at).abs() < 7.0 { Some(b) } else if (x(b) - at).abs() < 7.0 { Some(a) } else { None });
     if r.hovered() && ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| held(p.x).is_some()) {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
     }
     if r.drag_started() && let Some(p) = ui.input(|i| i.pointer.press_origin()) {
         w.anchor = held(p.x).unwrap_or(frame(p.x));
+        w.mark = None;
+        if held(p.x).is_none() { w.band = None }
     }
     if let Some(p) = r.interact_pointer_pos() {
         if r.dragged() {
             let to = frame(p.x);
             w.chosen = (to != w.anchor).then_some((to.min(w.anchor), to.max(w.anchor)));
+            // A flat drag selects all frequencies, and so does one along an edge.
+            if let Some(from) = ui.input(|i| i.pointer.press_origin()).filter(|f| w.spectral && frame(f.x).abs_diff(w.anchor) as f64 <= 2.0 * rate / zoom) {
+                let at = |y: f32| spectrum::hertz((waves.bottom() - y) / waves.height());
+                w.band = ((p.y - from.y).abs() > 12.0).then(|| (at(p.y.max(from.y)), at(p.y.min(from.y))));
+            }
             // Beyond the edge it goes on by itself.
             let over = (p.x - area.right()).max(0.0) + (p.x - area.left()).min(0.0);
             if over != 0.0 {
@@ -305,8 +371,9 @@ fn area(app: &mut App, ui: &mut Ui) {
                 ui.ctx().request_repaint();
             }
         } else if r.double_clicked() {
-            w.chosen = Some((0, c.length));
+            (w.chosen, w.band) = (Some((0, c.length)), None);
         } else if r.clicked() {
+            (w.band, w.mark) = (None, None);
             let (to, from) = (frame(p.x), app.playhead().saturating_sub(c.start).min(c.length));
             if ui.input(|i| i.modifiers.shift) && to != from {
                 w.chosen = Some((to.min(from), to.max(from)));
@@ -319,10 +386,39 @@ fn area(app: &mut App, ui: &mut Ui) {
 
     if let Some((a, b)) = w.chosen {
         let marked = Rect::from_x_y_ranges(x(a)..=x(b), waves.y_range());
-        painter.rect_filled(marked, 0.0, ui.visuals().selection.bg_fill);
+        if !w.spectral {
+            painter.rect_filled(marked, 0.0, ui.visuals().selection.bg_fill);
+        }
     }
     let half = waves.height() / 2.0;
-    for side in 0..2 {
+    if w.spectral {
+        match app.sounds.get(&c.source) {
+            Some(s) => app.spectrum.draw(&painter, waves, &c.source, &s.clone(), c.offset as f64 + (scroll - f64::from(EDGE) / zoom) * rate, rate / zoom),
+            None => { painter.text(waves.center(), Align2::CENTER_CENTER, "The file is missing", FontId::proportional(14.0), brand::RED); }
+        }
+        // Other parts of the file aren't in this clip.
+        for outside in [waves.left()..=x(0), x(c.length)..=waves.right()] {
+            if outside.start() < outside.end() {
+                painter.rect_filled(Rect::from_x_y_ranges(outside, waves.y_range()), 0.0, brand::BORDER);
+            }
+        }
+        for (f, name) in [(100.0, "100 Hz"), (1_000.0, "1 kHz"), (5_000.0, "5 kHz"), (10_000.0, "10 kHz")] {
+            let y = waves.bottom() - spectrum::height(f) * waves.height();
+            painter.hline(waves.left()..=waves.left() + 8.0, y, Stroke::new(1.5, brand::NAVY));
+            let text = painter.layout_no_wrap(name.into(), FontId::proportional(11.5), brand::TEXT);
+            let at = pos2(waves.left() + 11.0, y - text.size().y / 2.0);
+            painter.rect_filled(Rect::from_min_size(at, text.size()).expand2(vec2(3.0, 1.0)), 3.0, brand::WHITE);
+            painter.galley(at, text, brand::TEXT);
+        }
+        if let Some((a, b)) = w.chosen {
+            let (low, high) = w.band.map_or((0.0, 1.0), |(l, h)| (spectrum::height(l), spectrum::height(h)));
+            let y = |h: f32| waves.bottom() - h * waves.height();
+            let chosen = Rect::from_min_max(pos2(x(a), y(high)), pos2(x(b), y(low)));
+            painter.rect_filled(chosen, 0.0, brand::GOLD.gamma_multiply(0.3));
+            painter.rect_stroke(chosen, 0.0, Stroke::new(1.5, brand::NAVY), egui::StrokeKind::Inside);
+        }
+    }
+    for side in 0..if w.spectral { 0 } else { 2 } {
         let lane = Rect::from_min_size(waves.min + vec2(0.0, half * side as f32), vec2(waves.width(), half));
         // Half the height is -6 dB.
         for (part, line) in [(0.0, brand::BORDER), (0.5, brand::ACCENT_BG), (-0.5, brand::ACCENT_BG)] {
@@ -337,17 +433,78 @@ fn area(app: &mut App, ui: &mut Ui) {
         }
         painter.text(lane.left_top() + vec2(6.0, 4.0), Align2::LEFT_TOP, ["Left", "Right"][side], FontId::proportional(11.5), brand::MUTED);
     }
-    painter.hline(waves.x_range(), waves.center().y, Stroke::new(1.0, brand::BORDER));
-    if let Some((a, b)) = w.chosen {
+    if !w.spectral {
+        painter.hline(waves.x_range(), waves.center().y, Stroke::new(1.0, brand::BORDER));
+    }
+    if let Some((a, b)) = w.chosen.filter(|_| !w.spectral) {
         for at in [x(a), x(b)] {
             painter.vline(at, waves.y_range(), Stroke::new(1.5, brand::CORP_BLUE));
         }
     }
+    flag_row(app, ui, &mut w, &c, flags, waves, &x);
     let now = app.playhead();
     if (c.start..=c.end()).contains(&now) {
         timeline::playhead(&painter, x(now - c.start), area.y_range(), ruler.bottom());
     }
     app.wave = Some(w);
+}
+
+/// Flags of marks, and bars of regions. A click goes there or selects it.
+fn flag_row(app: &mut App, ui: &mut Ui, w: &mut Wave, c: &Clip, row: Rect, waves: Rect, x: &impl Fn(u64) -> f32) {
+    let painter = ui.painter().with_clip_rect(Rect::from_min_max(row.min, waves.max));
+    painter.rect_filled(row, 0.0, brand::ACCENT_BG);
+    for (i, m) in c.marks.iter().enumerate() {
+        let (from, to) = (m.at.max(c.offset) - c.offset, (m.at + m.length).saturating_sub(c.offset).min(c.length));
+        if m.at + m.length < c.offset || m.at > c.offset + c.length {
+            continue;
+        }
+        let text = painter.layout_no_wrap(m.name.clone(), FontId::proportional(11.5), brand::TEXT);
+        let wide = if m.length > 0 { (x(to) - x(from)).max(10.0) } else { text.size().x + 12.0 };
+        let flag = Rect::from_min_size(pos2(x(from), row.top() + 2.0), vec2(wide, FLAGS - 4.0));
+        let seen = flag.intersect(row);
+        if !seen.is_positive() {
+            continue;
+        }
+        let tip = if m.length > 0 { "A region. Click to select it, and to rename or remove it at the top." } else { "A mark. Click to go there, and to rename or remove it at the top." };
+        let r = ui.interact(seen, ui.scope_id().with(("mark", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip);
+        brand::name(ui, &r, &format!("{} {}", if m.length > 0 { "Region:" } else { "Mark:" }, m.name));
+        if r.clicked() {
+            (w.mark, w.renamed, w.band) = (Some(i), false, None);
+            w.chosen = (m.length > 0).then_some((from, to));
+            app.seek(c.start + from, true);
+        }
+        painter.rect_filled(flag, 3.0, if m.length > 0 { brand::CYAN.gamma_multiply(0.45) } else { brand::GOLD });
+        if w.mark == Some(i) {
+            painter.rect_stroke(flag, 3.0, Stroke::new(1.5, brand::NAVY), egui::StrokeKind::Inside);
+        }
+        painter.with_clip_rect(seen.intersect(painter.clip_rect())).galley(flag.min + vec2(6.0, 1.0), text, brand::TEXT);
+        for at in if m.length > 0 { vec![x(from), x(to)] } else { vec![x(from)] } {
+            painter.vline(at, waves.y_range(), Stroke::new(1.0, brand::NAVY));
+        }
+    }
+}
+
+impl App {
+    /// The name of a mark, to be typed, and a way to get rid of it.
+    fn mark_name(&mut self, ui: &mut Ui, clip: u64, mark: usize) {
+        let before = self.project.clone();
+        let Some(m) = self.project.clip_mut(clip).and_then(|c| c.marks.get_mut(mark)) else { return };
+        let r = ui.add(egui::TextEdit::singleline(&mut m.name).desired_width(170.0)).on_hover_text("Name of the mark. A region becomes a file with this name.");
+        brand::name(ui, &r, "Name of the mark");
+        let Some(w) = &mut self.wave else { return };
+        if r.changed() && !std::mem::replace(&mut w.renamed, true) {
+            self.history.remember(before);
+        } else if r.lost_focus() {
+            w.renamed = false;
+        }
+        if ui.add(egui::Button::new("Remove").min_size(vec2(0.0, 28.0))).on_hover_text("Remove this mark. The sound stays.").clicked() {
+            w.mark = None;
+            self.remember();
+            if let Some(c) = self.project.clip_mut(clip) {
+                c.marks.remove(mark);
+            }
+        }
+    }
 }
 
 /// One side of a sound. `first` is the frame at the left edge, `each` the frames in a point.

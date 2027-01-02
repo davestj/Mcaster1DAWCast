@@ -2,6 +2,7 @@
 //! Reading files, mixing, the plugins on the master, playing and exporting.
 //! Playing and exporting use the same `Desk`, so they sound the same.
 
+mod batch;
 mod edit;
 mod export;
 mod formats;
@@ -9,6 +10,7 @@ mod player;
 #[allow(dead_code)]
 mod resample;
 mod sound;
+mod spectrum;
 mod tags;
 
 use std::collections::HashMap;
@@ -18,11 +20,13 @@ use anyhow::{Context, Result};
 pub use dawcast_audio::{Devices, Event, Input, InputFormat, InputSettings, OutputSettings, Part, Take, watch_devices};
 use dawcast_core::{Insert, Moment, Project, Source, gain};
 use dawcast_host::{Load, Remote};
-pub use edit::prepare;
-pub use export::{Loudness, export};
+pub use batch::{Job, Steps, batch};
+pub use edit::{prepare, room};
+pub use export::{Loudness, export, measure};
 pub use formats::{Depth, Format, Target};
 pub use player::Player;
 pub use sound::{PEAK, Sound};
+pub use spectrum::{HIGHEST, LOWEST, picture};
 
 /// Every file as it is, and the edited sounds of clips.
 pub type Sounds = HashMap<Source, Arc<Sound>>;

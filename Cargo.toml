@@ -4,7 +4,7 @@ members = ["crates/*"]
 default-members = ["crates/app"]
 
 [workspace.package]
-version = "2.0.5-alpha"
+version = "2.0.6-alpha"
 edition = "2024"
 rust-version = "1.95"
 authors = ["Dave St. John"]
@@ -33,6 +33,7 @@ egui_kittest = "0.38.1"
 libloading = "0.8"
 md5 = "0.8"
 image = { version = "0.25", default-features = false, features = ["png"] }
+realfft = "3.5"
 rfd = "0.18"
 rtrb = "0.4"
 serde = { version = "1", features = ["derive"] }

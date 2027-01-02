@@ -23,6 +23,14 @@ pub struct Loudness {
     pub limited: bool,
 }
 
+/// Loudness in LUFS, `None` if it is too quiet or too short for that, and true peak in decibels.
+pub fn measure(frames: &[[f32; 2]]) -> Result<(Option<f64>, f64)> {
+    let mut meter = EbuR128::new(2, dawcast_core::RATE, Mode::I | Mode::TRUE_PEAK)?;
+    meter.add_frames_f32(frames.as_flattened())?;
+    let peak = 20.0 * meter.true_peak(0)?.max(meter.true_peak(1)?).max(1e-6).log10();
+    Ok((Some(meter.loudness_global()?).filter(|l| l.is_finite()), peak))
+}
+
 /// Everything from the first to the last frame, through plugins of its own.
 fn render(p: &Project, sounds: &Sounds, mut progress: impl FnMut(f32) -> bool, mut take: impl FnMut(&[f32]) -> Result<()>) -> Result<()> {
     let length = p.length();

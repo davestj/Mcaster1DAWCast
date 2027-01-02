@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use dawcast_core::{Change, Piece, Project};
-use dawcast_engine::{Sound, Sounds, mix, prepare};
+use dawcast_engine::{Depth, Format, HIGHEST, Job, LOWEST, Sound, Sounds, Steps, Target, batch, export, measure, mix, picture, prepare};
 
 const LENGTH: usize = 4_000;
 
@@ -92,4 +92,94 @@ fn a_missing_file_makes_no_sound_and_no_crash() {
     let (mut p, mut sounds, clip) = one();
     p.paste(clip, 0, &Piece { source: Path::new("gone").into(), from: 0, length: 20 });
     assert!(heard(&p, &mut sounds).iter().all(|f| *f == [0.0; 2]));
+}
+
+fn tones(frames: usize, parts: &[(f32, f32)]) -> Vec<[f32; 2]> {
+    (0..frames).map(|i| [parts.iter().map(|(f, v)| (i as f32 * f / 48_000.0 * std::f32::consts::TAU).sin() * v).sum(); 2]).collect()
+}
+
+/// Level of one frequency in decibels.
+fn level(frames: &[[f32; 2]], hertz: f64) -> f64 {
+    let (mut a, mut b) = (0.0, 0.0);
+    for (i, f) in frames.iter().enumerate() {
+        let (s, c) = (i as f64 * hertz / 48_000.0 * std::f64::consts::TAU).sin_cos();
+        (a, b) = (a + f64::from(f[0]) * s, b + f64::from(f[0]) * c);
+    }
+    20.0 * (2.0 * a.hypot(b) / frames.len() as f64).max(1e-9).log10()
+}
+
+#[test]
+fn only_the_chosen_frequencies_change() {
+    let original = tones(96_000, &[(400.0, 0.4), (5_000.0, 0.2)]);
+    let after = |gain| {
+        let (mut p, mut sounds, _) = one();
+        let clip = p.add_file(Path::new("t"), 96_000, 0);
+        p.tracks.remove(0);
+        sounds.insert(Path::new("t").into(), Arc::new(Sound::new(original.clone())));
+        p.edit(clip, 24_000, 48_000, Change::Band { low: 4_000, high: 6_000, gain });
+        heard(&p, &mut sounds)
+    };
+    for (gain, wanted) in [(i32::MIN, -90.0), (-6_000, -20.0), (3_000, -11.0)] {
+        let out = after(gain);
+        assert_eq!((&out[..24_000], &out[72_000..]), (&original[..24_000], &original[72_000..]), "outside nothing changes");
+        let inside = &out[28_800..67_200];
+        let (low, high) = (level(inside, 400.0), level(inside, 5_000.0));
+        assert!((low + 7.96).abs() < 0.01, "the other tone stays: {low}");
+        assert!(if gain == i32::MIN { high < wanted } else { (high - wanted - 0.02).abs() < 0.05 }, "{gain}: {high}");
+    }
+}
+
+#[test]
+fn the_picture_shows_tones_where_they_are() {
+    let (width, height) = (40, 200);
+    let sound = tones(96_000, &[(1_000.0, 1.0)]);
+    let all = picture(&sound, 0.0, 2_400.0, width, height);
+    let column: Vec<u8> = (0..height).map(|y| all[y * width + 20]).collect();
+    let loudest = column.iter().enumerate().max_by_key(|(_, v)| **v).unwrap();
+    let row = (1.0 - (1_000.0 / LOWEST).log2() / (HIGHEST / LOWEST).log2()) * height as f32;
+    assert!((loudest.0 as f32 - row).abs() < 3.0 && *loudest.1 > 250, "{loudest:?}, expected {row}");
+    assert!(column[20] < 20 && column[190] < 20, "elsewhere it is silent: {} {}", column[20], column[190]);
+}
+
+#[test]
+fn many_files_at_once() {
+    let folder = std::env::temp_dir().join(format!("dawcast-batch-{}", std::process::id()));
+    let wav = Target { depth: Depth::Float32, ..Target::new(Format::Wav) };
+    std::fs::create_dir_all(&folder).unwrap();
+    let (mut p, mut sounds) = (Project::default(), Sounds::new());
+    let mut quiet = vec![[0.0; 2]; 20_000];
+    quiet.extend(tones(30_000, &[(480.0, 0.1)]));
+    quiet.extend(vec![[0.0; 2]; 20_000]);
+    quiet.iter_mut().for_each(|f| f[0] += 0.0001);
+    let clip = p.add_file(Path::new("q"), 70_000, 0);
+    sounds.insert(Path::new("q").into(), Arc::new(Sound::new(quiet)));
+    let input = folder.join("one.wav");
+    export(&p, &sounds, &input, &wav, |_| true).unwrap();
+    let mut part = p.clip_mut(clip).unwrap().clone();
+    (part.offset, part.length) = (25_000, 9_600);
+
+    let steps = Steps { center: true, trim: true, normalize: true, ..Default::default() };
+    let jobs = [Job::File(input.clone()), Job::File(folder.join("gone.wav")), Job::Part(Box::new(part), "a/b".into())];
+    let mut last = 0.0;
+    let done = batch(&jobs, &sounds, &steps, &wav, &folder, |part| { assert!(part >= last); last = part; true });
+    assert_eq!((done.len(), last), (3, 1.0));
+    let first = done[0].1.as_ref().unwrap();
+    assert_eq!(first.file_name().unwrap(), "one 2.wav", "the original stays");
+    assert!(done[1].1.is_err(), "a missing file doesn't stop the rest");
+    assert!(done[2].1.as_ref().unwrap().ends_with("a-b.wav"));
+    let out = Sound::load(first, 48_000).unwrap().frames;
+    assert!(out.len().abs_diff(30_000 + 2 * 960) < 20, "{}", out.len());
+    let peak = out.iter().flatten().fold(0.0f32, |p, s| p.max(s.abs()));
+    assert!((20.0 * peak.log10() + 1.0).abs() < 0.02, "{peak}");
+    assert_eq!(Sound::load(done[2].1.as_ref().unwrap(), 48_000).unwrap().frames.len(), 9_600);
+    assert_eq!(batch(&jobs, &sounds, &steps, &wav, &folder, |_| false).len(), 1, "it can be stopped");
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn loudness_and_true_peak() {
+    // By definition a sine of 997 Hz at 0 dB on one side is at -3.01 LUFS, so on both sides at 0.
+    let (loudness, peak) = measure(&tones(240_000, &[(997.0, 0.1)])).unwrap();
+    assert!((loudness.unwrap() + 20.0).abs() < 0.1 && (peak + 20.0).abs() < 0.1, "{loudness:?} {peak}");
+    assert_eq!(measure(&[[0.0; 2]; 48_000]).unwrap().0, None);
 }

@@ -32,6 +32,9 @@ pub struct Clip {
     pub fade_in: u64,
     #[serde(default)]
     pub fade_out: u64,
+    /// Places in the sound, which move along when it is edited.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<Mark>,
 }
 
 /// A clip can't be made shorter than this.
@@ -162,7 +165,7 @@ impl Project {
     pub fn add_file(&mut self, file: &Path, length: u64, start: u64) -> u64 {
         let (track, clip) = (self.id(), self.id());
         let name = file.file_stem().map_or_else(|| "Track".into(), |n| n.to_string_lossy().into_owned());
-        let clips = vec![Clip { id: clip, source: file.into(), offset: 0, length, start, fade_in: 0, fade_out: 0 }];
+        let clips = vec![Clip { id: clip, source: file.into(), offset: 0, length, start, fade_in: 0, fade_out: 0, marks: Vec::new() }];
         self.tracks.push(Track { id: track, name, gain: 0.0, pan: 0.0, mute: false, solo: false, clips });
         clip
     }
@@ -184,7 +187,7 @@ impl Project {
             let Some(i) = t.clips.iter().position(|c| c.id == clip && c.start < at && at < c.end()) else { continue };
             let left = &mut t.clips[i];
             let cut = at - left.start;
-            let right = Clip { id, offset: left.offset + cut, length: left.length - cut, start: at, source: left.source.clone(), fade_in: 0, fade_out: left.fade_out };
+            let right = Clip { id, offset: left.offset + cut, length: left.length - cut, start: at, source: left.source.clone(), fade_in: 0, fade_out: left.fade_out, marks: left.marks.clone() };
             left.length = cut;
             left.fade_out = 0;
             left.fit_fades();
@@ -285,7 +288,7 @@ mod tests {
 
     #[test]
     fn trimming_keeps_the_sound_in_place() {
-        let mut c = Clip { id: 1, source: Path::new("a").into(), offset: 100, length: 5_000, start: 1_000, fade_in: 0, fade_out: 0 };
+        let mut c = Clip { id: 1, source: Path::new("a").into(), offset: 100, length: 5_000, start: 1_000, fade_in: 0, fade_out: 0, marks: Vec::new() };
         c.trim_start(2_000);
         assert_eq!((c.start, c.offset, c.length), (2_000, 1_100, 4_000));
         c.trim_start(0);
@@ -303,7 +306,7 @@ mod tests {
 
     #[test]
     fn crossing_fades_stay_equally_loud() {
-        let clip = |fade_in, fade_out| Clip { id: 1, source: Path::new("a").into(), offset: 0, length: 1_000, start: 0, fade_in, fade_out };
+        let clip = |fade_in, fade_out| Clip { id: 1, source: Path::new("a").into(), offset: 0, length: 1_000, start: 0, fade_in, fade_out, marks: Vec::new() };
         let (a, b) = (clip(0, 1_000), clip(1_000, 0));
         for at in [0, 100, 500, 999] {
             let power = a.volume(at).powi(2) + b.volume(at).powi(2);

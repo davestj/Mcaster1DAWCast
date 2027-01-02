@@ -198,7 +198,7 @@ fn editor() -> (Harness<'static, App>, impl Fn(f32) -> Pos2) {
         h.step();
     }
     h.run_steps(3);
-    let all = place(&h, "Wave");
+    let all = place(&h, "Sound wave");
     (h, move |part: f32| pos2(all.left() + 10.0 + (all.width() - 20.0) * part, all.top() + all.height() * 0.3))
 }
 
@@ -275,11 +275,120 @@ fn wave_tools() {
         assert_eq!(clip(&h, 0).source.edits.len(), edits + 1, "{name}");
         assert_eq!((&now[..a as usize], &now[b as usize..]), (&before[..a as usize], &before[b as usize..]), "{name} stays inside the selection");
     }
+    click_on(&mut h, "Measure");
+    for _ in 0..300 {
+        if h.query_by_label_contains("true peak").is_some() { break }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        h.step();
+    }
+    assert!(h.query_by_label_contains("true peak").is_some());
     click_on(&mut h, "Keep only");
     let c = clip(&h, 0);
     assert_eq!((c.start, c.length), (a, b - a), "it stays where it was");
     click_on(&mut h, "Tracks");
     assert!(h.state().wave.is_none());
+}
+
+#[test]
+fn spectrum_selects_frequencies() {
+    let (mut h, _) = editor();
+    click_on(&mut h, "Spectrum");
+    for _ in 0..200 {
+        if h.state().spectrum.ready() { break }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        h.step();
+    }
+    assert!(h.state().spectrum.ready(), "the picture arrives");
+    let all = place(&h, "Sound wave");
+    let at = |x: f32, y: f32| all.min + all.size() * vec2(x, y);
+    drag(&mut h, at(0.3, 0.2), at(0.6, 0.5));
+    let (low, high) = h.state().wave.as_ref().unwrap().band.unwrap();
+    // Half the height is the middle of 40 and 24000 in octaves.
+    assert!((900.0..1_100.0).contains(&low) && (6_000.0..7_500.0).contains(&high), "{low} {high}");
+    let (a, b) = chosen(&h).unwrap();
+    press(&mut h, Modifiers::NONE, Key::Delete);
+    assert_eq!(clip(&h, 0).length, LENGTH, "a box can't be cut out");
+    let before = frames(&h);
+    click_on(&mut h, "Silence");
+    let c = clip(&h, 0);
+    assert!(matches!(c.source.edits[..], [dawcast_core::Edit { change: dawcast_core::Change::Band { gain: i32::MIN, .. }, .. }]), "{:?}", c.source.edits);
+    let now = frames(&h);
+    assert_eq!((&now[..a as usize], &now[b as usize..]), (&before[..a as usize], &before[b as usize..]));
+    drag(&mut h, at(0.2, 0.5), at(0.4, 0.505));
+    assert!(chosen(&h).is_some() && h.state().wave.as_ref().unwrap().band.is_none(), "a flat drag takes all frequencies");
+}
+
+#[test]
+fn marks_and_regions() {
+    let (mut h, at) = editor();
+    click(&mut h, at(0.5));
+    press(&mut h, Modifiers::NONE, Key::M);
+    drag(&mut h, at(0.1), at(0.2));
+    click_on(&mut h, "Mark");
+    let marks = clip(&h, 0).marks;
+    assert!(marks.len() == 2 && marks[0].length == 0 && near(marks[0].at, LENGTH / 2) && near(marks[1].length, LENGTH / 10), "{marks:?}");
+    let name = h.get_by_role_and_label(Role::TextInput, "Name of the mark").rect().center();
+    click(&mut h, name);
+    h.event(Event::Text("!".into()));
+    h.run_steps(2);
+    h.event(Event::Text("?".into()));
+    h.run_steps(2);
+    let typed = clip(&h, 0).marks[1].name.clone();
+    assert!(typed.contains("!?") && typed.contains("Region 1"), "{typed}");
+    click(&mut h, at(0.8));
+    press(&mut h, Modifiers::COMMAND, Key::Z);
+    assert_eq!(clip(&h, 0).marks[1].name, "Region 1", "typing is one step of undo");
+    click_on(&mut h, "Region: Region 1");
+    assert_eq!(chosen(&h), Some((marks[1].at, marks[1].at + marks[1].length)));
+    press(&mut h, Modifiers::NONE, Key::Delete);
+    let left = clip(&h, 0).marks;
+    assert!(left.len() == 1 && left[0].at == marks[0].at - marks[1].length, "{left:?}");
+    click_on(&mut h, "Mark: Mark 1");
+    assert_eq!(h.state().playhead(), left[0].at);
+    click_on(&mut h, "Remove");
+    assert!(clip(&h, 0).marks.is_empty());
+}
+
+#[test]
+fn regions_become_files() {
+    let (mut h, at) = editor();
+    for (a, b) in [(0.1, 0.2), (0.4, 0.6)] {
+        drag(&mut h, at(a), at(b));
+        press(&mut h, Modifiers::NONE, Key::M);
+    }
+    click_on(&mut h, "Export regions");
+    let folder = std::env::temp_dir().join(format!("dawcast-regions-{}", std::process::id()));
+    h.state_mut().batch.as_mut().unwrap().folder = Some(folder.clone());
+    h.run_steps(2);
+    let normalize = h.get_by_role_and_label(Role::CheckBox, "Normalize").rect().center();
+    click(&mut h, normalize);
+    click_on(&mut h, "Make files");
+    for _ in 0..500 {
+        if !h.state().exports() { break }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        h.step();
+    }
+    let marks = clip(&h, 0).marks;
+    for m in &marks {
+        let s = Sound::load(&folder.join(format!("{}.wav", m.name)), 48_000).unwrap();
+        assert_eq!(s.frames.len() as u64, m.length);
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
+    assert!(marks.len() == 2 && h.query_by_label("2 files were made.").is_some());
+}
+
+#[test]
+fn batch_window_fits() {
+    let mut h = window();
+    h.set_size(vec2(1040.0, 560.0) / crate::brand::SCALE);
+    h.run_steps(3);
+    click_on(&mut h, "Export");
+    click_on(&mut h, "Many files at once");
+    let screen = Rect::from_min_size(Pos2::ZERO, vec2(1040.0, 560.0) / crate::brand::SCALE);
+    for name in ["Choose files", "Choose folder", "Cut silence off both ends", "Through the mastering plugins", "Make files"] {
+        assert!(screen.contains_rect(place(&h, name)), "{name}");
+    }
+    assert!(h.query_by_role_and_label(Role::TextInput, "Title").is_none(), "one window at a time");
 }
 
 /// No two things that can be clicked are on top of each other, and nothing is cut off by the window.
@@ -295,6 +404,13 @@ fn nothing_overlaps() {
             _ => {}
         }
         h.run_steps(3);
+        if wave {
+            // With everything that can appear at the top.
+            let w = h.state_mut().wave.as_mut().unwrap();
+            (w.spectral, w.chosen, w.band) = (true, Some((100_000, 200_000)), Some((12_000.0, 20_000.0)));
+            h.state_mut().use_tool(crate::wave::Tool::Mark);
+            h.run_steps(3);
+        }
         if asking {
             click_on(&mut h, "Export");
         }

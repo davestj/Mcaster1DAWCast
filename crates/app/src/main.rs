@@ -2,10 +2,12 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod app;
+mod batch;
 mod brand;
 mod controls;
 mod keep;
 mod record;
+mod spectrum;
 #[cfg(test)]
 mod tests;
 mod timeline;
@@ -46,6 +48,12 @@ pub struct Options {
     pub ask: bool,
     /// Start in the wave editor, with the first clip.
     pub edit: bool,
+    /// Show its frequencies.
+    pub spectrum: bool,
+    /// Selected frequencies.
+    pub band: Option<(f32, f32)>,
+    /// Seconds of it that are selected.
+    pub select: Option<(f64, f64)>,
     pub title: Option<String>,
     pub cover: Option<PathBuf>,
     pub size: Option<[f32; 2]>,
@@ -74,6 +82,17 @@ fn options() -> Result<Options> {
             "--lossless" => o.lossless = true,
             "--ask" => o.ask = true,
             "--edit" => o.edit = true,
+            "--spectrum" => (o.edit, o.spectrum) = (true, true),
+            "--band" => {
+                let text = next()?;
+                let (a, b) = text.split_once('-').context("--band wants FROM-TO in hertz")?;
+                o.band = Some((a.parse()?, b.parse()?));
+            }
+            "--select" => {
+                let text = next()?;
+                let (a, b) = text.split_once('-').context("--select wants FROM-TO in seconds")?;
+                (o.edit, o.select) = (true, Some((a.parse()?, b.parse()?)));
+            }
             "--title" => o.title = Some(next()?),
             "--cover" => o.cover = Some(next()?.into()),
             "--size" => {
@@ -155,10 +174,16 @@ fn main() -> Result<()> {
         Box::new(move |cc| {
             brand::apply(&cc.egui_ctx);
             controls::install(cc.wgpu_render_state.as_ref().ok_or("there is no graphics processor")?);
-            let (edit, play) = (o.edit, o.play.is_some());
+            let band = o.band;
+            let (edit, select, play, spectral) = (o.edit, o.select, o.play.is_some(), o.spectrum);
             let mut app = app::App::new(o, project, sounds);
             if edit {
                 app.edit_chosen();
+                if let Some(w) = &mut app.wave { (w.spectral, w.band) = (spectral, band) }
+                if let (Some(w), Some((a, b))) = (&mut app.wave, select) {
+                    let [a, b] = [a, b].map(|s| (s * f64::from(dawcast_core::RATE)) as u64);
+                    w.chosen = Some((a, b));
+                }
                 if play { app.toggle() }
             }
             Ok(Box::new(app))
