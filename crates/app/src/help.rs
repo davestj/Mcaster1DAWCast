@@ -80,6 +80,7 @@ pub const TOPICS: [(&str, &str); 13] = [
     ("If something is wrong", "- No sound: look at Out at the top, and at the M and S buttons of your tracks. S lets you hear only that track.\n\
         - Distortion: CLIP beside the meters means that it is too loud. Turn the master or an effect down.\n\
         - A plugin is missing: it has to be an Audio Unit or VST3. On Windows and Linux there are only VST3 plugins.\n\
+        - Use our MC1 effects in another program: the installer puts them there too, as VST3, and on a Mac also as Audio Units. Look for the maker Mcaster1.\n\
         - A file is missing: put it back where it was, then open the project again.\n\
         - Crackling: close other programs, or bypass effects that need much power."),
     ("Keys", "Space: play or stop\nHome: go to the start\nR: record\nS: split at the playhead\nE: edit the chosen clip\nDelete: take the chosen clip away\nF: show everything\nX: mixer or tracks\nW: write moves of faders and knobs\nC: add a chapter, in Podcaster\n1 to 9: soundboard, in Podcaster\nF1: this help\nCmd+S: save\nCmd+Z: undo\nShift+Cmd+Z: redo\nIn the wave editor\nCmd+A: select everything\nM: mark\nZ: ends to zero crossings\nEscape: back to the tracks"),

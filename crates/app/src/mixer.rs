@@ -103,7 +103,9 @@ impl App {
     /// Our own effects, then everything installed.
     pub fn available(&self) -> Vec<Found> {
         let ours = mc1::all().map(|a| Found { format: PluginFormat::Mc1, id: a.id.into(), maker: "Mcaster1".into(), name: a.name.into(), instrument: false, kind: a.kind.name() });
-        ours.chain(self.plugins().iter().cloned()).collect()
+        // They may also be installed for other programs; once is enough here.
+        let twice = |f: &Found| f.maker == "Mcaster1" && mc1::all().any(|a| a.name == f.name);
+        ours.chain(self.plugins().iter().filter(|f| !twice(f)).cloned()).collect()
     }
 
     /// The window to choose a plugin from.

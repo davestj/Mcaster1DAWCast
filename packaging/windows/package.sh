@@ -24,8 +24,12 @@ version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
 tools/build-codecs.sh x86_64-w64-mingw32 > /dev/null
 target=x86_64-pc-windows-gnu
 export CARGO_TARGET_DIR="$PWD/target/package/windows"
-cargo build --release --locked -p mcaster1dawcast --target $target
+cargo build --release --locked -p mcaster1dawcast -p mc1-plugins --target $target
 mkdir -p "$work/app/licenses"
+# Our effects for other programs.
+x86_64-w64-mingw32-strip -o "$work/plugin.dll" "$CARGO_TARGET_DIR/$target/release/mc1_plugins.dll"
+CARGO_TARGET_DIR="$root/target" cargo run -q --locked -p mc1-plugins --bin mc1-bundle -- "$work/plugin.dll" "$work/plugins" x86_64-win > /dev/null
+plugin="plugins/Mcaster1 MC1 Effects.vst3/Contents/x86_64-win/Mcaster1 MC1 Effects.vst3"
 x86_64-w64-mingw32-strip -o "$work/app/$name.exe" "$CARGO_TARGET_DIR/$target/release/mcaster1dawcast.exe"
 x86_64-w64-mingw32-strip -o "$work/app/fdk-aac.dll" third_party/x86_64-w64-mingw32/bin/libfdk-aac-2.dll
 cp LICENSE "$work/app/LICENSE.txt"
@@ -34,7 +38,7 @@ packaging/licenses.py "$work/app/licenses/Libraries.txt" $target
 cp packaging/windows/installer.nsi assets/icon/icon.ico "$work/"
 cd "$work"
 # Only what every Windows has.
-if x86_64-w64-mingw32-objdump -p app/*.exe app/*.dll | grep 'DLL Name' | grep -iE 'libgcc|libstdc|winpthread'; then
+if x86_64-w64-mingw32-objdump -p app/*.exe app/*.dll plugin.dll | grep 'DLL Name' | grep -iE 'libgcc|libstdc|winpthread'; then
     echo "A library is missing in the installer" >&2; exit 1
 fi
 
@@ -87,7 +91,7 @@ sign() {
 
 out="$name-$version-Windows-x64-Setup.exe"
 sign "app/$name.exe"
-for f in app/*.dll; do sign "$f"; done
+for f in app/*.dll "$plugin"; do sign "$f"; done
 pin="$pin" makensis -V2 -WX "-DSIGN=bash uninstaller.sh" "-DVERSION=$version" "-DNUMBER=${version%%-*}" -DAPP=app "-DOUT=$out" installer.nsi
 sign "$out"
 shasum -a 256 "$out" > "$out.sha256"

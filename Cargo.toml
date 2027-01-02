@@ -4,7 +4,7 @@ members = ["crates/*"]
 default-members = ["crates/app"]
 
 [workspace.package]
-version = "2.0.17-alpha"
+version = "2.0.18-alpha"
 edition = "2024"
 rust-version = "1.95"
 authors = ["Dave St. John"]

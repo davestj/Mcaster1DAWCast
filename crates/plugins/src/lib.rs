@@ -7,9 +7,21 @@
 mod au;
 pub mod bundle;
 mod engine;
+mod face;
+#[cfg_attr(target_os = "macos", path = "mac.rs")]
+#[cfg_attr(target_os = "linux", path = "x11.rs")]
+#[cfg_attr(windows, path = "win.rs")]
+mod window;
+mod view;
 mod vst;
 
+#[cfg(target_os = "macos")]
+pub use au::audio_unit;
 pub use engine::{BLOCK, Core, Engine};
+pub use face::Touch;
+#[cfg(target_os = "macos")]
+#[doc(hidden)]
+pub use window::trial;
 use mc1::About;
 
 pub const MAKER: &str = "Mcaster1";

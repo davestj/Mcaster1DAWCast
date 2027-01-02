@@ -3,14 +3,14 @@
 Digital audio workstation in Rust. Plan and decisions: `docs/PLAN.md`. Notes that don't belong in this public repo: `docs/NOTES.local.md`.
 The C++ app in `../Mcaster1DAWCast_OLD` is a read-only reference and holds the old history. Never push from there.
 
-## State: phase 3 done, 2.0.17-alpha
+## State: phase 3 done, 2.0.18-alpha
 
 Works: files on tracks (WAV, AIFF, FLAC, MP3, M4A, Ogg Vorbis and Opus), moving, splitting, trimming, fades, undo, volume, pan,
 mute, solo, recording while the rest plays, choice of devices, mixer with buses and sends, AU and VST3 on tracks, buses and the master, projects, recovery after a crash, export
 as WAV, AIFF, FLAC, ALAC, MP3, M4A, Opus, Vorbis and AAC with tags and cover.
 Wave editor: select, cut, copy, paste, delete, silence, normalize, gain, fades, reverse, DC offset, ends to zero crossings, hearing only the clip,
 spectrum with changes to only some frequencies, marks and regions, a file of each region, many files at once, loudness and true peak.
-MC1 effects: all 45 in Rust, built into the program on all systems, each with a 3D front and a test of its job (`mc1/tests/jobs.rs`); not yet as VST3 or AU. Bleed Suppressor and Stinger Bed listen to another track (`Insert.key`).
+MC1 effects: all 45 in Rust, built into the program on all systems, each with a 3D front and a test of its job (`mc1/tests/jobs.rs`), and as VST3 and AU for other programs (`crates/plugins`). Bleed Suppressor and Stinger Bed listen to another track (`Insert.key`).
 The list of plugins filters by maker, type and format; types of installed ones are told from what they say or their names (`find::kind`). A change of plugins or buses restarts playing.
 Automation of faders, pans, sends, our effects and AU/VST3 parameters. Lines stay where they are when clips move; no curves, only straight lines.
 LANDR masters into exported files (2027-01-02: -17.7 to -6.4 LUFS, with Dave's own settings). Open of phase 1: long recordings (later, with an external drive), whether a take lands exactly on the beat (needs a cable or a person).
@@ -61,11 +61,15 @@ Limits for now: every edit renders the whole file again, in the window's thread;
   `--basic` and `--help-window` in test runs.
 - `core/src/automation.rs`: lines of points (`Control`, `Lane`); `desk.rs` follows them every 64 frames, plugins in other processes every block;
   `app/src/automate.rs` draws and writes them. Move a control through `App::steer` and read it with `App::now`, never directly.
+- `front`: the look that program and plugins share. `brand.rs` has all colors, `controls.wgsl` the 3D models, `panels.rs` the fronts of our effects.
+- `plugins`: all MC1 effects in one VST3 (`vst.rs`) and, through `plugins-au`, as Audio Units (`au.rs`). `face.rs` draws the window, `mac.rs`, `win.rs`
+  and `x11.rs` put it into the host's. Their IDs come from `About.id` and may never change. `cargo test -p mc1-plugins` runs every one in our plugin host;
+  `mc1-bundle` makes the bundles. For `auval`, the component has to lie in `~/Library/Audio/Plug-Ins/Components` for a moment; take it out again.
 - `host`, `audio`: copied from Mcaster1MovieMate on 2027-01-01. `engine/src/resample.rs` is from Mcaster1DSPEncoder2, the decoder from
   Mcaster1PodBooth. Never change those projects from here.
 - `codec`, `aac`, `flac`, `mp3`, `opus`, `ogg`, `vorbis`, `link.rs`: from Mcaster1Studio2 on 2027-01-01; added here: `first_again`,
   `mp3::Encoder::for_file`, `aac::Encoder::lossless`. `engine/src/formats.rs` writes the files, `tags.rs` what players show.
-- `app`: the window. `brand.rs` has all colors, `controls.wgsl` the 3D models, `timeline.rs` the tracks,
+- `app`: the window. `timeline.rs` the tracks,
   `record.rs` recording and devices, `keep.rs` settings, recovery and folders:
   `~/Mcaster1DAWCaster` with `Recordings`, `Projects` and `Settings`; on Windows `C:\Program Files\Mcaster1\Mcaster1DAWCaster`, which the
   installer makes writable for all users, or the user's folder if it isn't there (Dave, 2027-01-01).

@@ -231,7 +231,12 @@ impl AudioUnitPlugin {
             let bundle = NSBundle::bundleWithURL(&*(&*url as *const CFURL).cast::<NSURL>())?;
             let class = bundle.classNamed(&NSString::from_str(&class.to_string()))?;
             let factory: Option<Retained<AnyObject>> = msg_send![class, new];
-            msg_send![&factory?, uiViewForAudioUnit: self.unit, withSize: NSSize::new(600.0, 400.0)]
+            let factory = factory?;
+            // Sent by hand: makers write the type of a unit in several ways, which debug builds would refuse.
+            type Ask = unsafe extern "C-unwind" fn(*const AnyObject, objc2::runtime::Sel, AudioUnit, NSSize) -> *mut NSView;
+            let ask: Ask = std::mem::transmute(objc2::ffi::objc_msgSend as unsafe extern "C-unwind" fn());
+            let select = objc2::sel!(uiViewForAudioUnit:withSize:);
+            Retained::retain_autoreleased(ask(Retained::as_ptr(&factory), select, self.unit, NSSize::new(600.0, 400.0)))
         }
     }
 

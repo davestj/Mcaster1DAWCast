@@ -12,11 +12,15 @@ use objc2_audio_toolbox::*;
 use objc2_core_audio_types::*;
 use objc2_core_foundation::*;
 
+use crate::face::{Hands, Touch};
+use crate::window::view;
 use crate::{BLOCK, Core, Engine, MAKER_LETTERS, letters, read, tail};
 
 const EFFECT: u32 = u32::from_be_bytes(*b"aufx");
 type OSStatus = i32;
 const BAD: OSStatus = -50;
+/// Ours alone: what the window shares with the sound.
+const CORE: u32 = 64_301;
 type Done = Result<(), OSStatus>;
 type Listener = unsafe extern "C-unwind" fn(NonNull<c_void>, AudioUnit, u32, u32, u32);
 type Render = unsafe extern "C-unwind" fn(NonNull<c_void>, NonNull<AudioUnitRenderActionFlags>, NonNull<AudioTimeStamp>, u32, u32, *mut AudioBufferList) -> OSStatus;
@@ -71,8 +75,19 @@ fn given(text: &str) -> *const CFString {
     CFRetained::into_raw(CFString::from_str(text)).as_ptr()
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C-unwind" fn MC1AudioUnitFactory(what: NonNull<AudioComponentDescription>) -> *mut AudioComponentPlugInInterface {
+/// The class in our file that makes the view.
+static VIEWS: std::sync::OnceLock<&str> = std::sync::OnceLock::new();
+
+/// Makes one. `views` is the class of the file that makes its view.
+///
+/// # Safety
+/// `what` has to be the description the system gives to a factory.
+pub unsafe fn audio_unit(what: *const c_void, views: &'static str) -> *mut c_void {
+    let _ = VIEWS.set(views);
+    NonNull::new(what.cast_mut()).map_or(null_mut(), |w| unsafe { new(w.cast()) }.cast())
+}
+
+unsafe fn new(what: NonNull<AudioComponentDescription>) -> *mut AudioComponentPlugInInterface {
     let sub = unsafe { what.as_ref() }.componentSubType.to_be_bytes();
     let Some(about) = mc1::all().find(|a| letters(a) == sub) else { return null_mut() };
     let core = Core::new(about);
@@ -247,6 +262,8 @@ impl Au {
                     kAudioUnitProperty_FactoryPresets if !self.presets.is_empty() => (8, false),
                     kAudioUnitProperty_PresentPreset => (size_of::<AUPreset>(), true),
                     kAudioUnitProperty_HostCallbacks => (size_of::<HostCallbackInfo>(), true),
+                    kAudioUnitProperty_CocoaUI => (size_of::<AudioUnitCocoaViewInfo>(), false),
+                    CORE => (8, false),
                     _ => return Err(kAudioUnitErr_InvalidProperty),
                 }
             }
@@ -301,6 +318,8 @@ impl Au {
                 let text = (*ask).inString.as_ref().to_string();
                 (*ask).outValue = read(p.unit, &text).ok_or(kAudioUnitErr_InvalidPropertyValue)?.clamp(p.low, p.high);
             },
+            CORE => give!(Arc::into_raw(self.core.clone())),
+            kAudioUnitProperty_CocoaUI => give!(ui().ok_or(kAudioUnitErr_InvalidProperty)?),
             kAudioUnitProperty_ClassInfo => give!(CFRetained::into_raw(self.save()?).as_ptr()),
             _ => return Err(kAudioUnitErr_InvalidProperty),
         }
@@ -617,4 +636,68 @@ unsafe extern "C-unwind" fn render(this: NonNull<c_void>, flags: *mut AudioUnitR
     };
     if let Err(e) = r { au.error.store(e, Relaxed) }
     status(r)
+}
+
+/// What listeners are told: a value has changed, or a hand begins or ends.
+#[repr(C)]
+struct Told {
+    kind: u32,
+    unit: AudioUnit,
+    parameter: u32,
+    scope: u32,
+    element: u32,
+}
+
+unsafe extern "C-unwind" {
+    fn AUEventListenerNotify(by: *mut c_void, object: *mut c_void, event: *const Told) -> OSStatus;
+}
+
+fn hands(unit: AudioUnit) -> Hands {
+    Box::new(move |n, touch| {
+        let (kind, parameter) = match (n, touch) {
+            (Some(n), Touch::Begin) => (1, n as u32),
+            (Some(n), Touch::End) => (2, n as u32),
+            (Some(n), Touch::Turn(_)) => (0, n as u32),
+            (None, Touch::Turn(_)) => (3, kAudioUnitProperty_BypassEffect),
+            (None, _) => return,
+        };
+        let told = Told { kind, unit, parameter, scope: kAudioUnitScope_Global, element: 0 };
+        // SAFETY: the unit serves only to find who listens.
+        unsafe { AUEventListenerNotify(null_mut(), null_mut(), &raw const told) };
+    })
+}
+
+/// The view of a unit, for the class that hosts ask.
+#[unsafe(no_mangle)]
+extern "C-unwind" fn mc1_view(unit: *mut c_void) -> *mut c_void {
+    let (mut core, mut size): (*const Core, u32) = (null(), 8);
+    let unit: AudioUnit = unit.cast();
+    let Some(room) = NonNull::new((&raw mut core).cast::<c_void>()) else { return null_mut() };
+    let r = unsafe { AudioUnitGetProperty(unit, CORE, kAudioUnitScope_Global, 0, room, NonNull::from(&mut size)) };
+    if r != 0 || core.is_null() { return null_mut() }
+    let core = unsafe { Arc::from_raw(core) };
+    view(&core, hands(unit)).map_or(null_mut(), |v| objc2::rc::Retained::autorelease_ptr(v).cast())
+}
+
+fn ui() -> Option<AudioUnitCocoaViewInfo> {
+    // The bundle this file lies in: the third folder above it.
+    let mut info: Here = unsafe { zeroed() };
+    if unsafe { dladdr((mc1_view as *const ()).cast(), &raw mut info) } == 0 || info.file.is_null() { return None }
+    let file = unsafe { std::ffi::CStr::from_ptr(info.file) }.to_str().ok()?;
+    let bundle = std::path::Path::new(file).ancestors().nth(3)?.to_str()?;
+    let url = CFURL::with_file_system_path(None, Some(&CFString::from_str(bundle)), CFURLPathStyle::CFURLPOSIXPathStyle, true)?;
+    let name = CFString::from_str(VIEWS.get()?);
+    Some(AudioUnitCocoaViewInfo { mCocoaAUViewBundleLocation: CFRetained::into_raw(url), mCocoaAUViewClass: [CFRetained::into_raw(name)] })
+}
+
+#[repr(C)]
+struct Here {
+    file: *const std::ffi::c_char,
+    base: *mut c_void,
+    name: *const std::ffi::c_char,
+    at: *mut c_void,
+}
+
+unsafe extern "C" {
+    fn dladdr(at: *const c_void, to: *mut Here) -> i32;
 }

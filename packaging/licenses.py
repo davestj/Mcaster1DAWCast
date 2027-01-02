@@ -60,7 +60,7 @@ def main():
     out, targets = sys.argv[1], sys.argv[2:]
     used = set()
     for target in targets:
-        tree = run("cargo", "tree", "--locked", "-p", "mcaster1dawcast", "--target", target,
+        tree = run("cargo", "tree", "--locked", "-p", "mcaster1dawcast", "-p", "mc1-plugins", "--target", target,
                    "-e", "normal,no-proc-macro", "--prefix", "none", "-f", "{p}")
         used |= {tuple(line.split()[:2]) for line in tree.splitlines() if line.strip()}
     packages = json.loads(run("cargo", "metadata", "--locked", "--format-version", "1"))["packages"]

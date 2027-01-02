@@ -74,7 +74,7 @@ pub fn component(library: &Path, to: &Path) -> Result<PathBuf> {
         let four = |l: [u8; 4]| l.map(char::from).iter().collect::<String>();
         let _ = writeln!(
             units,
-            "<dict><key>name</key><string>{MAKER}: {}</string><key>description</key><string>{}</string><key>factoryFunction</key><string>MC1AudioUnitFactory</string><key>manufacturer</key><string>{}</string><key>subtype</key><string>{}</string><key>type</key><string>aufx</string><key>version</key><integer>{version}</integer><key>sandboxSafe</key><true/><key>tags</key><array><string>Effects</string></array></dict>",
+            "<dict><key>name</key><string>{MAKER}: {}</string><key>description</key><string>{}</string><key>factoryFunction</key><string>MC1EffectsFactory</string><key>manufacturer</key><string>{}</string><key>subtype</key><string>{}</string><key>type</key><string>aufx</string><key>version</key><integer>{version}</integer><key>sandboxSafe</key><true/><key>tags</key><array><string>Effects</string></array></dict>",
             a.name.replace('&', "&amp;"), a.about.replace('&', "&amp;"), four(MAKER_LETTERS), four(letters(a)),
         );
     }

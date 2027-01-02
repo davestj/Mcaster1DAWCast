@@ -40,7 +40,7 @@ tools/build-codecs.sh x86_64-apple-darwin > /dev/null
 export CARGO_TARGET_DIR="$PWD/target/package/mac"
 targets=()
 for system in "${SYSTEMS[@]}"; do targets+=(--target "$system"); done
-cargo build --release --locked -p mcaster1dawcast "${targets[@]}"
+cargo build --release --locked -p mcaster1dawcast -p mc1-plugins -p mc1-plugins-au "${targets[@]}"
 both() { lipo -create "$CARGO_TARGET_DIR/${SYSTEMS[0]}/release/$1" "$CARGO_TARGET_DIR/${SYSTEMS[1]}/release/$1" -output "$2"; }
 rm -rf "$WORK" "$OUT.dmg" "$OUT.pkg"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/licenses"
@@ -50,10 +50,20 @@ cp assets/icon/icon.icns "$APP/Contents/Resources/icon.icns"
 cp LICENSE "$APP/Contents/Resources/licenses/$NAME.txt"
 cp LICENSE-EXCEPTION.md THIRD-PARTY.md "$APP/Contents/Resources/licenses/"
 for f in licenses/*.txt; do [[ "$f" == */fdk-aac.txt ]] || cp "$f" "$APP/Contents/Resources/licenses/"; done
+# Our effects for other programs, as VST3 and as Audio Units.
+PLUGINS="$WORK/plugins"
+mkdir -p "$PLUGINS"
+bundle() { CARGO_TARGET_DIR="$PWD/target" cargo run -q --locked -p mc1-plugins --bin mc1-bundle -- "$@" > /dev/null; }
+for part in mc1_plugins:MacOS mc1_plugins_au:component; do
+    both "lib${part%:*}.dylib" "$WORK/plugin.dylib"
+    strip -x "$WORK/plugin.dylib"
+    bundle "$WORK/plugin.dylib" "$PLUGINS" "${part#*:}"
+done
+rm "$WORK/plugin.dylib"
 packaging/licenses.py "$APP/Contents/Resources/licenses/Libraries.txt" "${SYSTEMS[@]}"
 
 # Nothing but the system's own libraries, or it would only start on this Mac.
-if otool -L "$APP"/Contents/MacOS/* | grep -E '^\s' | grep -vE '^\s+(/System/|/usr/lib/)'; then
+if otool -L "$APP"/Contents/MacOS/* "$PLUGINS"/*/Contents/MacOS/* | grep -E '^\s' | grep -vE '^\s+(/System/|/usr/lib/)'; then
     echo "A library from this Mac is linked in" >&2; exit 1
 fi
 
@@ -84,6 +94,10 @@ plutil -lint -s "$APP/Contents/Info.plist"
 echo "== Sign"
 codesign --force --timestamp --options runtime --entitlements packaging/macos/entitlements.plist --sign "$SIGN_APP" "$APP"
 codesign --verify --deep --strict "$APP"
+for p in "$PLUGINS"/*; do
+    codesign --force --timestamp --options runtime --sign "$SIGN_APP" "$p"
+    codesign --verify --strict "$p"
+done
 
 notarize() {
     [[ $NOTARIZE == 1 ]] || return 0
@@ -107,6 +121,7 @@ mkdir "$WORK/dmg"
 ditto "$APP" "$WORK/dmg/$NAME.app"
 ln -s /Applications "$WORK/dmg/Applications"
 cp LICENSE "$WORK/dmg/License.txt"
+ditto "$PLUGINS" "$WORK/dmg/MC1 effects for other programs"
 hdiutil create -quiet -volname "$TITLE $VERSION" -srcfolder "$WORK/dmg" -fs HFS+ -format UDZO "$OUT.dmg"
 codesign --force --timestamp --sign "$SIGN_APP" "$OUT.dmg"
 
@@ -118,6 +133,13 @@ pkgbuild --quiet --analyze --root "$WORK/root" "$WORK/parts.plist"
 plutil -replace 0.BundleIsRelocatable -bool NO "$WORK/parts.plist"
 pkgbuild --quiet --root "$WORK/root" --component-plist "$WORK/parts.plist" --install-location /Applications \
     --identifier "$ID.pkg" --version "$NUMBER" "$WORK/pkg/app.pkg"
+mkdir -p "$WORK/shared/VST3" "$WORK/shared/Components"
+ditto "$PLUGINS"/*.vst3 "$WORK/shared/VST3/Mcaster1 MC1 Effects.vst3"
+ditto "$PLUGINS"/*.component "$WORK/shared/Components/Mcaster1 MC1 Effects.component"
+pkgbuild --quiet --analyze --root "$WORK/shared" "$WORK/shared.plist"
+for n in 0 1; do plutil -replace $n.BundleIsRelocatable -bool NO "$WORK/shared.plist"; done
+pkgbuild --quiet --root "$WORK/shared" --component-plist "$WORK/shared.plist" --install-location /Library/Audio/Plug-Ins \
+    --identifier "$ID.plugins.pkg" --version "$NUMBER" "$WORK/pkg/plugins.pkg"
 cp LICENSE "$WORK/pkg/License.txt"
 cat > "$WORK/distribution.xml" <<XML
 <?xml version="1.0" encoding="utf-8"?>
@@ -128,8 +150,9 @@ cat > "$WORK/distribution.xml" <<XML
     <domains enable_localSystem="true"/>
     <volume-check><allowed-os-versions><os-version min="$OLDEST"/></allowed-os-versions></volume-check>
     <choices-outline><line choice="default"/></choices-outline>
-    <choice id="default" title="$TITLE"><pkg-ref id="$ID.pkg"/></choice>
+    <choice id="default" title="$TITLE"><pkg-ref id="$ID.pkg"/><pkg-ref id="$ID.plugins.pkg"/></choice>
     <pkg-ref id="$ID.pkg" version="$NUMBER">app.pkg</pkg-ref>
+    <pkg-ref id="$ID.plugins.pkg" version="$NUMBER">plugins.pkg</pkg-ref>
 </installer-gui-script>
 XML
 productbuild --quiet --distribution "$WORK/distribution.xml" --package-path "$WORK/pkg" --resources "$WORK/pkg" \

@@ -38,7 +38,7 @@ fi
 # The C library is that of Ubuntu 22.04.
 export ZIG_GLOBAL_CACHE_DIR="$PWD/third_party/x86_64-linux-gnu/zig-cache"
 PKG_CONFIG_ALLOW_CROSS=1 PKG_CONFIG_LIBDIR="$alsa" CARGO_TARGET_DIR="$PWD/target/package/linux" \
-    cargo zigbuild --release --locked -p mcaster1dawcast --target $target.2.35
+    cargo zigbuild --release --locked -p mcaster1dawcast -p mc1-plugins --target $target.2.35
 built="target/package/linux/$target/release/mcaster1dawcast"
 
 work="$(mktemp -d)"
@@ -46,6 +46,8 @@ trap 'rm -rf "$work"' EXIT
 root="$work/root"; own="$root/usr/lib/$name"; doc="$root/usr/share/doc/$name"
 mkdir -p "$own" "$doc/licenses" "$root"/{DEBIAN,usr/bin,usr/share/{applications,icons/hicolor}}
 install -m755 "$built" "$own/$name"
+# Our effects for other programs.
+cargo run -q --locked -p mc1-plugins --bin mc1-bundle -- "target/package/linux/$target/release/libmc1_plugins.so" "$root/usr/lib/vst3" x86_64-linux > /dev/null
 # That of Debian and Ubuntu has no AAC+.
 install -m644 third_party/x86_64-linux-gnu/lib/libfdk-aac.so.2 "$own/"
 ln -s "../lib/$name/$name" "$root/usr/bin/$name"
@@ -73,7 +75,7 @@ Version: $(tr - '~' <<<"$version")
 Architecture: amd64
 Maintainer: Mcaster1 <support@mcaster1.com>
 Installed-Size: $(du -sk "$root/usr" | cut -f1)
-Depends: libc6 (>= 2.35), libasound2 | libasound2t64, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libx11-6, libx11-xcb1, libxcursor1, libxi6, libvulkan1, mesa-vulkan-drivers | vulkan-icd
+Depends: libc6 (>= 2.35), libasound2 | libasound2t64, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6, libvulkan1, mesa-vulkan-drivers | vulkan-icd
 Recommends: xdg-desktop-portal
 Section: sound
 Priority: optional

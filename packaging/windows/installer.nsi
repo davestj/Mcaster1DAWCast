@@ -55,6 +55,10 @@ Section "${TITLE}" PROGRAM
     SetShellVarContext all
     SetOutPath "$INSTDIR"
     File /r "${APP}\*.*"
+    ; Our effects, where other programs look for them.
+    SetOutPath "$COMMONFILES64\VST3\Mcaster1 MC1 Effects.vst3"
+    File /r "plugins\Mcaster1 MC1 Effects.vst3\*.*"
+    SetOutPath "$INSTDIR"
     WriteUninstaller "$INSTDIR\Uninstall.exe"
     CreateShortcut "$SMPROGRAMS\${TITLE}.lnk" "$INSTDIR\${NAME}.exe"
     ; On the desktop once: whoever deletes it doesn't get it back with the next version.
@@ -106,6 +110,7 @@ Section "Uninstall"
     Delete "$INSTDIR\licenses\*.txt"
     RMDir "$INSTDIR\licenses"
     Delete "$INSTDIR\LICENSE.txt"
+    RMDir /r "$COMMONFILES64\VST3\Mcaster1 MC1 Effects.vst3"
     Delete "$INSTDIR\Uninstall.exe"
     RMDir "$INSTDIR"
     DeleteRegKey HKLM "${UNINSTALL}"

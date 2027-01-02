@@ -2,7 +2,7 @@
 //! The VST3 side.
 
 use std::cell::UnsafeCell;
-use std::ffi::{c_char, c_void};
+use std::ffi::{CStr, c_char, c_void};
 use std::sync::Arc;
 
 use mc1::{About, Kind, Unit};
@@ -10,9 +10,10 @@ use vst3::Steinberg::Vst::*;
 use vst3::Steinberg::*;
 use vst3::{Class, ComRef, ComWrapper, uid};
 
+use crate::view::{self, Handler};
 use crate::{BLOCK, Core, Engine, MAKER, class, read, tail};
 
-const BYPASS: ParamID = 0x7FFF_0000;
+pub const BYPASS: ParamID = 0x7FFF_0000;
 /// Frames after which a moving value is looked up again.
 const FINE: usize = 64;
 
@@ -21,6 +22,7 @@ struct Plugin {
     /// Hosts never change the setup while sound goes through.
     engine: UnsafeCell<Option<Engine>>,
     rate: UnsafeCell<f64>,
+    handler: Handler,
 }
 
 impl Class for Plugin {
@@ -90,9 +92,9 @@ impl IComponentTrait for Plugin {
         let i = unsafe { &mut *info };
         (i.mediaType, i.direction, i.channelCount) = (kind, direction, 2);
         let (name, kind, flags) = match (is(kind, direction).1, n) {
-            (true, 0) => ("Input", BusTypes_::kMain, BusInfo_::BusFlags_::kDefaultActive as u32),
+            (true, 0) => ("Input", BusTypes_::kMain, BusInfo_::BusFlags_::kDefaultActive),
             (true, _) => ("Listens to", BusTypes_::kAux, 0),
-            _ => ("Output", BusTypes_::kMain, BusInfo_::BusFlags_::kDefaultActive as u32),
+            _ => ("Output", BusTypes_::kMain, BusInfo_::BusFlags_::kDefaultActive),
         };
         wide(name, &mut i.name);
         (i.busType, i.flags) = (kind as _, flags);
@@ -178,7 +180,7 @@ impl IAudioProcessorTrait for Plugin {
             };
             let (input, key) = (sides(d.inputs, d.numInputs, 0), sides(d.inputs, d.numInputs, 1).filter(|_| self.keyed()));
             let Some(output) = sides(d.outputs, d.numOutputs, 0) else { return kResultOk };
-            let place = d.processContext.as_ref().filter(|c| c.state & ProcessContext_::StatesAndFlags_::kPlaying as u32 != 0).map(|c| c.projectTimeSamples);
+            let place = d.processContext.as_ref().filter(|c| c.state & ProcessContext_::StatesAndFlags_::kPlaying != 0).map(|c| c.projectTimeSamples);
             let most = if count > 0 { FINE } else { BLOCK };
             let mut at = 0;
             while at < frames {
@@ -266,7 +268,7 @@ impl IEditControllerTrait for Plugin {
     }
     unsafe fn getParamValueByString(&self, id: ParamID, text: *mut TChar, to: *mut ParamValue) -> tresult {
         let (Some(p), false, false) = (self.param(id), text.is_null(), to.is_null()) else { return kInvalidArgument };
-        let text: Vec<u16> = (0..128).map(|i| unsafe { *text.add(i) as u16 }).take_while(|c| *c != 0).collect();
+        let text: Vec<u16> = (0..128).map(|i| unsafe { *text.add(i) }).take_while(|c| *c != 0).collect();
         let Some(v) = read(p.unit, &String::from_utf16_lossy(&text)) else { return kResultFalse };
         unsafe { *to = f64::from(p.place(v)) };
         kResultOk
@@ -286,11 +288,13 @@ impl IEditControllerTrait for Plugin {
         self.put(id, v);
         kResultOk
     }
-    unsafe fn setComponentHandler(&self, _: *mut IComponentHandler) -> tresult {
+    unsafe fn setComponentHandler(&self, handler: *mut IComponentHandler) -> tresult {
+        self.handler.replace(unsafe { ComRef::from_raw(handler) }.map(|h| h.to_com_ptr()));
         kResultOk
     }
-    unsafe fn createView(&self, _: FIDString) -> *mut IPlugView {
-        std::ptr::null_mut()
+    unsafe fn createView(&self, name: FIDString) -> *mut IPlugView {
+        let editor = !name.is_null() && unsafe { CStr::from_ptr(name) } == c"editor";
+        if editor { view::create(&self.core, &self.handler) } else { std::ptr::null_mut() }
     }
 }
 
@@ -351,7 +355,7 @@ impl IPluginFactoryTrait for Factory {
         if class.is_null() || iid.is_null() || obj.is_null() { return kInvalidArgument }
         let wanted = unsafe { *class.cast::<TUID>() };
         let Some(about) = mc1::all().find(|a| cid(a) == wanted) else { return kInvalidArgument };
-        let plugin = ComWrapper::new(Plugin { core: Core::new(about), engine: UnsafeCell::new(None), rate: UnsafeCell::new(48_000.0) });
+        let plugin = ComWrapper::new(Plugin { core: Core::new(about), engine: UnsafeCell::new(None), rate: UnsafeCell::new(48_000.0), handler: Handler::default() });
         let Some(p) = plugin.to_com_ptr::<FUnknown>() else { return kInternalError };
         let raw = p.as_ptr();
         unsafe { ((*(*raw).vtbl).queryInterface)(raw, iid.cast(), obj) }
@@ -395,6 +399,7 @@ extern "system" fn InitDll() -> bool {
 #[cfg(windows)]
 #[unsafe(no_mangle)]
 extern "system" fn ExitDll() -> bool {
+    crate::window::forget();
     true
 }
 #[cfg(target_os = "linux")]
