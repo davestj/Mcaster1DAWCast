@@ -6,9 +6,9 @@ use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use dawcast_core::{History, Piece, Project};
-use dawcast_engine::{Format as FileFormat, Loudness, OutputSettings, Player, Rack, Sound, Sounds, Steps, Target, Job, batch, export, launch, measure, prepare};
-use dawcast_host::{Format, Found, Status};
+use dawcast_core::{History, MASTER, Piece, PluginFormat, Project};
+use dawcast_engine::{Format as FileFormat, Loudness, Meters, OutputSettings, Player, Rack, Sound, Sounds, Steps, Target, Job, batch, export, launch, measure, prepare};
+use dawcast_host::{Found, Remote, Status};
 use eframe::egui::{self, Align, Layout, Panel, RichText, Ui, vec2};
 
 use crate::batch::Batch;
@@ -17,6 +17,7 @@ use crate::keep::{self, Keeper, Rescue, Settings};
 use crate::record::Recorder;
 use crate::spectrum::Spectrum;
 use crate::wave::{self, Wave};
+use crate::mixer::{self, Mixer};
 use crate::{Options, brand, timeline};
 
 const LANDR: &str = "aufx:Mstr:LNDR";
@@ -61,8 +62,7 @@ pub struct App {
     rack: Rack,
     /// Everything installed, once it is known.
     plugins: Option<Vec<Found>>,
-    search: String,
-    picking: bool,
+    pub mixer: Mixer,
     news: (std::sync::mpsc::Sender<News>, Receiver<News>),
     loading: usize,
     exporting: Option<f32>,
@@ -131,8 +131,7 @@ impl App {
             player: None,
             rack: Rack::new(),
             plugins: None,
-            search: String::new(),
-            picking: false,
+            mixer: Mixer::default(),
             news,
             loading: 0,
             exporting: None,
@@ -356,7 +355,7 @@ impl App {
 
     /// The settings the plugins have right now, put into the project.
     pub fn keep_settings(&mut self) {
-        for i in &mut self.project.master {
+        for i in self.project.inserts_mut() {
             if let Some(s) = self.rack.get(&i.id).filter(|r| r.status() == Status::Ready).and_then(|r| r.state().ok()) {
                 i.keep(&s);
             }
@@ -485,11 +484,35 @@ impl App {
         }
     }
 
-    fn add_plugin(&mut self, f: &Found) {
+    pub fn add_plugin(&mut self, strip: u64, f: &Found) {
+        self.keep_settings();
         self.remember();
-        self.project.add_plugin(f.format, &f.id, &f.name);
+        let id = self.project.add_plugin(strip, f.format, &f.id, &f.name);
         self.after_history();
-        self.picking = false;
+        self.mixer.picking = None;
+        if f.format == PluginFormat::Mc1 { self.mixer.effects.extend(id) }
+    }
+
+    pub fn strip_meters(&self) -> Option<&Meters> {
+        self.player.as_ref().map(Player::meters)
+    }
+
+    pub fn running(&self, id: u64) -> Option<&Arc<Remote>> {
+        self.rack.get(&id)
+    }
+
+    /// Those installed on this computer, and whether they are still being looked for.
+    pub fn plugins(&self) -> &[Found] {
+        self.plugins.as_deref().unwrap_or_default()
+    }
+
+    pub fn searching(&self) -> bool {
+        self.plugins.is_none()
+    }
+
+    pub fn show_mixer(&mut self) {
+        if self.wave.is_some() { self.close_wave() }
+        self.mixer.open = !self.mixer.open;
     }
 
     fn update(&mut self, ctx: &egui::Context) {
@@ -546,15 +569,16 @@ impl App {
                 }
             }
         }
-        for i in self.project.master.clone() {
+        let others: Vec<_> = self.project.inserts().filter(|i| i.format != PluginFormat::Mc1).cloned().collect();
+        for i in &others {
             if !self.rack.contains_key(&i.id) {
-                match launch(&i, false) {
+                match launch(i, false) {
                     Ok(r) => { self.rack.insert(i.id, r); }
                     Err(e) => return self.complain(format!("{e:#}")),
                 }
             }
         }
-        let ids: Vec<u64> = self.project.master.iter().map(|i| i.id).collect();
+        let ids: Vec<u64> = others.iter().map(|i| i.id).collect();
         if self.player.is_none() {
             self.rack.retain(|id, _| ids.contains(id));
         }
@@ -584,6 +608,7 @@ impl App {
             self.levels.iter_mut().for_each(|l| *l = (l.0 * 0.8, l.1 * 0.8));
             ctx.request_repaint_after(Duration::from_millis(if self.waiting || self.loading > 0 || self.recorder.busy() || self.levels[0].0 > 0.001 { 30 } else { 250 }));
         }
+        self.watch_meters();
         self.keep_work();
         if ctx.input(|i| i.viewport().close_requested()) && !self.leave && self.keeper.is_some() && self.project != self.saved {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -792,7 +817,14 @@ impl App {
     }
 
     fn master(&mut self, ui: &mut Ui) {
-        ui.label(brand::heading("Master", 18.0));
+        ui.horizontal(|ui| {
+            ui.label(brand::heading("Master", 18.0));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let text = if self.mixer.open && self.wave.is_none() { "Show tracks" } else { "Show mixer" };
+                let b = egui::Button::new(brand::heading(text, 13.0).color(brand::WHITE)).fill(brand::CORP_BLUE).min_size(vec2(104.0, 28.0));
+                if ui.add(b).on_hover_text("Change between the tracks and the mixer, with effects and buses for every track (X)").clicked() { self.show_mixer() }
+            });
+        });
         ui.horizontal(|ui| {
             let before = self.project.clone();
             let shown = format!("{:+.1} dB", self.project.master_gain);
@@ -807,66 +839,18 @@ impl App {
         });
         ui.separator();
         ui.label(brand::heading("Mastering plugins", 14.0));
-        let (mut remove, mut bypass) = (None, None);
-        for i in &self.project.master {
-            let status = self.rack.get(&i.id).map_or(Status::Loading, |r| r.status());
-            egui::Frame::new().fill(brand::WHITE).stroke(egui::Stroke::new(1.0, brand::BORDER)).corner_radius(8.0).inner_margin(10.0).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.add(egui::Label::new(brand::heading(&i.name, 13.5)).truncate());
-                let (text, color) = match &status {
-                    Status::Loading => ("Loading".into(), brand::MUTED),
-                    Status::Failed(e) => (format!("Failed: {e}"), brand::RED),
-                    Status::Ready if i.bypass => ("Bypassed".into(), brand::MUTED),
-                    Status::Ready => ("On".into(), brand::CORP_BLUE),
-                };
-                ui.colored_label(color, text);
-                ui.horizontal(|ui| {
-                    if ui.add_enabled(status == Status::Ready, egui::Button::new("Open")).on_hover_text("Open the plugin's own window").clicked() && let Some(r) = self.rack.get(&i.id) {
-                        r.show();
-                    }
-                    if ui.button(if i.bypass { "Turn on" } else { "Bypass" }).on_hover_text("Hear the sound with or without this plugin").clicked() { bypass = Some(i.id) }
-                    if ui.button("Remove").on_hover_text("Take this plugin away").clicked() { remove = Some(i.id) }
-                });
-            });
-        }
-        if remove.or(bypass).is_some() {
-            self.keep_settings();
-            self.remember();
-            self.project.master.retain(|i| Some(i.id) != remove);
-            self.project.master.iter_mut().filter(|i| Some(i.id) == bypass).for_each(|i| i.bypass = !i.bypass);
-            self.after_history();
-        }
-        let Some(all) = self.plugins.clone() else {
-            ui.horizontal(|ui| { ui.spinner(); ui.label("Looking for plugins"); });
-            return;
-        };
+        let inserts = self.project.master.clone();
+        if let Some(a) = mixer::chain(self, ui, &inserts) { self.carry_out(a) }
+        let all = self.available();
         let there = |id: &str| self.project.master.iter().any(|i| i.plugin == id);
         if let Some(f) = all.iter().find(|f| f.id == LANDR && !there(LANDR)) {
             let b = egui::Button::new(brand::heading("Add LANDR Mastering Pro", 13.5).color(brand::WHITE)).fill(brand::CORP_BLUE);
             if ui.add_sized([ui.available_width(), 34.0], b).on_hover_text("Put LANDR on the master, then play the loudest part of the song").clicked() {
-                self.add_plugin(f);
+                self.add_plugin(MASTER, &f.clone());
             }
         }
-        let text = format!("Add a plugin ({} installed)", all.len());
-        if ui.add_sized([ui.available_width(), 30.0], egui::Button::new(text)).on_hover_text("Choose from all Audio Units and VST3 effects on this computer").clicked() {
-            self.picking = !self.picking;
-        }
-        if self.picking {
-            let r = ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search by name or maker").desired_width(f32::INFINITY));
-            brand::name(ui, &r, "Search plugins");
-            let q = self.search.to_lowercase();
-            let fits: Vec<&Found> = all.iter().filter(|f| format!("{} {}", f.name, f.maker).to_lowercase().contains(&q)).collect();
-            let mut add = None;
-            egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, 22.0, fits.len(), |ui, seen| {
-                for f in &fits[seen] {
-                    let kind = if f.format == Format::Au { "AU" } else { "VST3" };
-                    let text = format!("{}  {kind}", f.name);
-                    if ui.add_sized([ui.available_width(), 22.0], egui::Button::new(text).truncate()).on_hover_text(format!("{} by {}, {kind}", f.name, f.maker)).clicked() {
-                        add = Some((*f).clone());
-                    }
-                }
-            });
-            if let Some(f) = add { self.add_plugin(&f) }
+        if ui.add_sized([ui.available_width(), 30.0], egui::Button::new("Add a plugin")).on_hover_text("Choose one of our own effects, or any Audio Unit or VST3 on this computer").clicked() {
+            self.mixer.picking = Some(MASTER);
         }
     }
 }
@@ -904,11 +888,13 @@ impl App {
         });
         Panel::right("master").exact_size(272.0).frame(frame(brand::LIGHT, 14, 12)).show(ui, |ui| self.master(ui));
         egui::CentralPanel::default().frame(egui::Frame::new().fill(brand::WHITE)).show(ui, |ui| {
-            if self.wave.is_some() { wave::show(self, ui) } else { timeline::show(self, ui) }
+            if self.wave.is_some() { wave::show(self, ui) } else if self.mixer.open { mixer::show(self, ui) } else { timeline::show(self, ui) }
         });
         if self.asking {
             self.ask(&ctx);
         }
+        self.effect_windows(&ctx);
+        self.picker(&ctx);
         self.batch_window(&ctx);
         self.questions(&ctx);
     }

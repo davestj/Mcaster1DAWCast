@@ -1,0 +1,354 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The mixer: a strip for every track and bus. The master has its own place at the right of the window.
+
+use std::collections::{HashMap, VecDeque};
+
+use dawcast_core::{Insert, MASTER, PluginFormat, Send};
+use dawcast_host::{Found, Status};
+use eframe::egui::{self, Align, Layout, Rect, Sense, Stroke, Ui, pos2, vec2};
+
+use crate::app::App;
+use crate::{brand, controls};
+
+const WIDTH: f32 = 148.0;
+const FADER: f32 = 190.0;
+/// Moments of an effect's work that are shown.
+pub const MOMENTS: usize = 240;
+
+#[derive(Default)]
+pub struct Mixer {
+    /// Shown instead of the tracks.
+    pub open: bool,
+    levels: HashMap<u64, [f32; 2]>,
+    /// Our own effects whose windows are open, and how much they turned down lately.
+    pub effects: Vec<u64>,
+    pub past: HashMap<u64, VecDeque<f32>>,
+    /// The band chosen in an equalizer.
+    pub band: usize,
+    /// The strip that is to get another plugin.
+    pub picking: Option<u64>,
+    search: String,
+    /// The strip whose name is being typed.
+    renaming: Option<u64>,
+}
+
+/// What was asked for in a list of plugins.
+pub enum Ask {
+    Open(u64),
+    Bypass(u64),
+    Raise(u64),
+    Remove(u64),
+}
+
+impl App {
+    /// Once in every picture.
+    pub fn watch_meters(&mut self) {
+        let strips = self.project.tracks.iter().map(|t| t.id).chain(self.project.buses.iter().map(|b| b.id));
+        for id in strips.collect::<Vec<_>>() {
+            let now = self.strip_meters().map_or([0.0; 2], |m| m.take(id));
+            let level = self.mixer.levels.entry(id).or_default();
+            level.iter_mut().zip(now).for_each(|(l, n)| *l = n.max(*l * 0.88));
+        }
+        let plays = self.plays();
+        let now: Vec<(u64, f32)> = self.mixer.effects.iter().map(|id| (*id, self.strip_meters().map_or(0.0, |m| m.take(*id)[0]))).collect();
+        for (id, v) in now.into_iter().filter(|_| plays) {
+            let past = self.mixer.past.entry(id).or_default();
+            past.push_back(v);
+            if past.len() > MOMENTS { past.pop_front(); }
+        }
+    }
+
+    pub fn status(&self, i: &Insert) -> Status {
+        if i.format == PluginFormat::Mc1 {
+            return if mc1::find(&i.plugin).is_some() { Status::Ready } else { Status::Failed("this version doesn't have it".into()) };
+        }
+        self.running(i.id).map_or(Status::Loading, |r| r.status())
+    }
+
+    pub fn carry_out(&mut self, ask: Ask) {
+        match ask {
+            Ask::Open(id) => match self.running(id) {
+                Some(r) => r.show(),
+                None => {
+                    self.mixer.effects.retain(|e| *e != id);
+                    self.mixer.effects.push(id);
+                }
+            },
+            Ask::Bypass(id) => {
+                self.keep_settings();
+                self.remember();
+                self.project.inserts_mut().filter(|i| i.id == id).for_each(|i| i.bypass = !i.bypass);
+                self.changed();
+            }
+            Ask::Raise(id) => {
+                self.keep_settings();
+                self.remember();
+                self.project.raise_plugin(id);
+                self.changed();
+            }
+            Ask::Remove(id) => {
+                self.keep_settings();
+                self.remember();
+                self.project.remove_plugin(id);
+                self.after_history();
+            }
+        }
+    }
+
+    /// Our own effects, then everything installed.
+    pub fn available(&self) -> Vec<Found> {
+        let ours = mc1::ALL.iter().map(|a| Found { format: PluginFormat::Mc1, id: a.id.into(), maker: "Mcaster1".into(), name: a.name.into(), instrument: false });
+        ours.chain(self.plugins().iter().cloned()).collect()
+    }
+
+    /// The window to choose a plugin from.
+    pub fn picker(&mut self, ctx: &egui::Context) {
+        let Some(strip) = self.mixer.picking else { return };
+        let place = if strip == MASTER { "the master".into() } else {
+            let bus = self.project.buses.iter().find(|b| b.id == strip).map(|b| b.name.clone());
+            match bus.or_else(|| self.project.tracks.iter().find(|t| t.id == strip).map(|t| t.name.clone())) {
+                Some(n) => n,
+                None => return self.mixer.picking = None,
+            }
+        };
+        let all = self.available();
+        let (mut open, mut add) = (true, None);
+        egui::Window::new(format!("Add an effect to {place}")).id(egui::Id::unique("picker")).open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            ui.set_width(430.0);
+            let r = ui.add(egui::TextEdit::singleline(&mut self.mixer.search).hint_text("Search by name or maker").desired_width(f32::INFINITY));
+            brand::name(ui, &r, "Search plugins");
+            let q = self.mixer.search.to_lowercase();
+            let fits: Vec<&Found> = all.iter().filter(|f| format!("{} {}", f.name, f.maker).to_lowercase().contains(&q)).collect();
+            ui.add_space(4.0);
+            egui::ScrollArea::vertical().auto_shrink(false).max_height(330.0).show_rows(ui, 26.0, fits.len(), |ui, seen| {
+                for f in &fits[seen] {
+                    let (kind, ours) = match f.format { PluginFormat::Au => ("AU", false), PluginFormat::Vst3 => ("VST3", false), PluginFormat::Mc1 => ("built in", true) };
+                    let tip = mc1::find(&f.id).map_or_else(|| format!("{} by {}, {kind}", f.name, f.maker), |a| a.about.into());
+                    let text = if ours { brand::heading(&f.name, 13.0).color(brand::CORP_BLUE) } else { egui::RichText::new(format!("{}  {kind}", f.name)) };
+                    if ui.add_sized([ui.available_width(), 26.0], egui::Button::new(text).truncate()).on_hover_text(tip).clicked() {
+                        add = Some((*f).clone());
+                    }
+                }
+            });
+            if self.searching() {
+                ui.horizontal(|ui| { ui.spinner(); ui.label("Looking for more on this computer"); });
+            } else {
+                ui.label(egui::RichText::new(format!("{} effects", all.len())).color(brand::MUTED));
+            }
+        });
+        if !open { self.mixer.picking = None }
+        if let Some(f) = add {
+            self.add_plugin(strip, &f);
+        }
+    }
+}
+
+/// The plugins of a strip, one below the other.
+pub fn chain(app: &App, ui: &mut Ui, inserts: &[Insert]) -> Option<Ask> {
+    let mut ask = None;
+    for (n, i) in inserts.iter().enumerate() {
+        let status = app.status(i);
+        let color = match &status {
+            Status::Failed(_) => brand::RED,
+            Status::Ready if !i.bypass => brand::CORP_BLUE,
+            _ => brand::MUTED,
+        };
+        let state = match &status {
+            Status::Loading => "Loading".into(),
+            Status::Failed(e) => format!("Failed: {e}"),
+            Status::Ready if i.bypass => "Bypassed. Click to open.".into(),
+            Status::Ready => "Click to open".into(),
+        };
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            let mut text = brand::heading(mc1::find(&i.plugin).map_or(i.name.as_str(), |a| a.short), 11.5).color(color);
+            if i.bypass { text = text.strikethrough() }
+            let b = egui::Button::new(text).truncate().min_size(vec2(0.0, 24.0));
+            let r = ui.add_enabled_ui(status == Status::Ready, |ui| ui.add_sized([ui.available_width() - 27.0, 24.0], b)).inner;
+            let r = r.on_hover_text(format!("{}\n{state}", i.name)).on_disabled_hover_text(format!("{}\n{state}", i.name));
+            if r.clicked() { ask = Some(Ask::Open(i.id)) }
+            let m = ui.menu_button("...", |ui| {
+                if ui.button(if i.bypass { "Turn on" } else { "Bypass" }).on_hover_text("Hear the sound with or without this effect").clicked() { ask = Some(Ask::Bypass(i.id)) }
+                if ui.add_enabled(n > 0, egui::Button::new("Move up")).on_hover_text("The sound goes through it earlier").clicked() { ask = Some(Ask::Raise(i.id)) }
+                if ui.button("Remove").on_hover_text("Take this effect away").clicked() { ask = Some(Ask::Remove(i.id)) }
+            });
+            brand::name(ui, &m.response, &format!("More about {}", i.name));
+            m.response.on_hover_text("Bypass, move up or remove");
+        });
+    }
+    ask
+}
+
+pub fn show(app: &mut App, ui: &mut Ui) {
+    let area = ui.available_rect_before_wrap();
+    ui.painter().rect_filled(area, 0.0, brand::ACCENT_BG);
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(area.shrink(8.0)));
+    let before = app.project.clone();
+    let (mut begins, mut changed, mut anew) = (false, false, false);
+    egui::ScrollArea::horizontal().auto_shrink(false).show(&mut ui, |ui| {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 7.0;
+            let height = ui.available_height() - 4.0;
+            let tracks = app.project.tracks.len();
+            for n in 0..tracks + app.project.buses.len() {
+                strip(app, ui, n, height, &mut begins, &mut changed, &mut anew);
+            }
+            if ui.add_sized([96.0, 34.0], egui::Button::new(brand::heading("Add bus", 13.0))).on_hover_text("Mix several tracks together, with effects and a fader in common").clicked() {
+                app.project.add_bus();
+                (begins, anew) = (true, true);
+            }
+        });
+    });
+    if begins { app.history.remember(before) }
+    if anew { app.after_history() } else if changed { app.changed() }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn strip(app: &mut App, ui: &mut Ui, n: usize, height: f32, begins: &mut bool, changed: &mut bool, anew: &mut bool) {
+    let (rect, _) = ui.allocate_exact_size(vec2(WIDTH, height), Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let tracks = app.project.tracks.len();
+    let bus = n.checked_sub(tracks);
+    let (id, mut name) = match bus {
+        Some(b) => (app.project.buses[b].id, app.project.buses[b].name.clone()),
+        None => (app.project.tracks[n].id, app.project.tracks[n].name.clone()),
+    };
+    let mark = if bus.is_some() { brand::GOLD } else { brand::CORP_BLUE };
+    ui.painter().rect(rect, 8.0, brand::WHITE, Stroke::new(1.0, brand::BORDER), egui::StrokeKind::Inside);
+    ui.painter().rect_filled(Rect::from_min_size(rect.min, vec2(WIDTH, 5.0)), egui::CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 }, mark);
+    let mut ui = ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(rect.shrink2(vec2(9.0, 11.0))).layout(Layout::top_down(Align::Min)));
+    let ui = &mut ui;
+    ui.spacing_mut().item_spacing.y = 5.0;
+
+    let said = if bus.is_some() { "Name of bus" } else { "Name of track" };
+    let r = ui.add(egui::TextEdit::singleline(&mut name).font(egui::FontId::proportional(13.0)).desired_width(f32::INFINITY)).on_hover_text("Type to rename");
+    brand::name(ui, &r, &format!("{said} {}", n + 1));
+    if r.changed() {
+        *begins |= app.mixer.renaming.replace(id) != Some(id);
+        match bus {
+            Some(b) => app.project.buses[b].name.clone_from(&name),
+            None => app.project.tracks[n].name.clone_from(&name),
+        }
+    }
+    if r.lost_focus() { app.mixer.renaming = None }
+
+    // What is left above the lower part, which always has its place.
+    let lower = FADER + 46.0 + 20.0 + 44.0;
+    let middle = (ui.available_height() - lower).max(60.0);
+    let inserts = app.project.chain(id).cloned().unwrap_or_default();
+    let mut ask = None;
+    ui.allocate_ui_with_layout(vec2(WIDTH - 18.0, middle), Layout::top_down(Align::Min), |ui| {
+        ui.set_min_height(middle);
+        egui::ScrollArea::vertical().auto_shrink(false).max_height(middle).show(ui, |ui| {
+            ask = chain(app, ui, &inserts);
+            let r = ui.add_sized([ui.available_width(), 24.0], egui::Button::new("Add effect")).on_hover_text("An equalizer, a compressor, or any installed plugin");
+            brand::name(ui, &r, &format!("Add effect to {name}"));
+            if r.clicked() { app.mixer.picking = Some(id) }
+            if bus.is_some() || app.project.buses.is_empty() {
+                return;
+            }
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new("Sends").color(brand::MUTED).size(11.5)).on_hover_text("A copy of this track to a bus, after its fader");
+            for b in app.project.buses.clone() {
+                let sends = &mut app.project.tracks[n].sends;
+                let there = sends.iter().position(|s| s.bus == b.id);
+                let mut gain = there.map_or(-60.0, |i| sends[i].gain);
+                ui.horizontal(|ui| {
+                    let shown = if gain <= -60.0 { "off".into() } else { format!("{gain:+.1} dB") };
+                    let t = controls::knob(ui, &mut gain, -60.0..=12.0, 0.0, 32.0, brand::CYAN, &format!("{name} to {}", b.name), &shown);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.add(egui::Label::new(egui::RichText::new(&b.name).size(11.0)).truncate());
+                        ui.label(egui::RichText::new(&shown).monospace().size(10.5));
+                    });
+                    *begins |= t.begins;
+                    *changed |= t.changed;
+                    if t.changed {
+                        match there {
+                            _ if gain <= -60.0 => sends.retain(|s| s.bus != b.id),
+                            Some(i) => sends[i].gain = gain,
+                            None => sends.push(Send { bus: b.id, gain }),
+                        }
+                    }
+                });
+            }
+        });
+    });
+    if let Some(a) = ask { app.carry_out(a) }
+
+    match bus {
+        None => {
+            let names: Vec<(Option<u64>, String)> = [(None, "Master".into())].into_iter().chain(app.project.buses.iter().map(|b| (Some(b.id), b.name.clone()))).collect();
+            let output = &mut app.project.tracks[n].output;
+            let old = *output;
+            let shown = names.iter().find(|x| x.0 == old).map_or("Master", |x| x.1.as_str());
+            let r = egui::ComboBox::from_id_salt("output").width(WIDTH - 22.0).selected_text(format!("To {shown}")).truncate().show_ui(ui, |ui| {
+                names.iter().for_each(|(id, n)| { ui.selectable_value(output, *id, n); });
+            });
+            brand::name(ui, &r.response, &format!("Output of {name}"));
+            r.response.on_hover_text("Where this track goes");
+            if *output != old { (*begins, *changed) = (true, true) }
+        }
+        Some(_) => {
+            let r = ui.add_sized([ui.available_width(), 24.0], egui::Button::new("Remove bus")).on_hover_text("What goes to it goes to the master then");
+            brand::name(ui, &r, &format!("Remove {name}"));
+            if r.clicked() {
+                app.project.remove_bus(id);
+                (*begins, *anew) = (true, true);
+                return;
+            }
+        }
+    }
+
+    let level = app.mixer.levels.get(&id).copied().unwrap_or_default();
+    let (gain, pan, mute, mut solo) = match bus {
+        Some(b) => { let b = &mut app.project.buses[b]; (&mut b.gain, &mut b.pan, &mut b.mute, None) }
+        None => { let t = &mut app.project.tracks[n]; (&mut t.gain, &mut t.pan, &mut t.mute, Some(&mut t.solo)) }
+    };
+    ui.horizontal(|ui| {
+        let side = match *pan { p if p.abs() < 0.01 => "center".into(), p if p < 0.0 => format!("{:.0}% left", -p * 100.0), p => format!("{:.0}% right", p * 100.0) };
+        let t = controls::knob(ui, pan, -1.0..=1.0, 0.0, 44.0, brand::CYAN, &format!("Pan of {name}"), &side);
+        *begins |= t.begins;
+        *changed |= t.changed;
+        let mut letter = |ui: &mut Ui, on: &mut bool, l: &str, color, what: &str, tip: &str| {
+            let text = brand::heading(l, 13.0).color(if *on && l == "M" { brand::WHITE } else { brand::TEXT });
+            let r = ui.add_sized([30.0, 30.0], egui::Button::new(text).fill(if *on { color } else { brand::ACCENT_BG })).on_hover_text(tip);
+            brand::name(ui, &r, &format!("{what} {name}"));
+            if r.clicked() {
+                *on = !*on;
+                (*begins, *changed) = (true, true);
+            }
+        };
+        letter(ui, mute, "M", brand::CORP_BLUE, "Mute", "Silence it");
+        if let Some(s) = &mut solo { letter(ui, s, "S", brand::GOLD, "Solo", "Hear only the tracks with this on") }
+    });
+    let shown = if *gain <= -60.0 { "off".into() } else { format!("{gain:+.1} dB") };
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        let t = controls::fader(ui, gain, -60.0..=12.0, 0.0, vec2(52.0, FADER), &format!("Volume of {name}"), &shown);
+        *begins |= t.begins;
+        *changed |= t.changed;
+        ui.add_space(8.0);
+        meter(ui, level);
+    });
+    ui.vertical_centered(|ui| ui.label(egui::RichText::new(shown).monospace().size(12.0)));
+}
+
+/// From -48 dB to +3, upwards.
+fn meter(ui: &mut Ui, levels: [f32; 2]) {
+    let (rect, r) = ui.allocate_exact_size(vec2(30.0, FADER), Sense::hover());
+    let place = |level: f32| ((20.0 * level.max(1e-5).log10() + 48.0) / 51.0).clamp(0.0, 1.0);
+    ui.painter().rect_filled(rect, 3.0, brand::SCREEN);
+    let parts = 38;
+    for (side, level) in levels.iter().enumerate() {
+        for n in 0..parts {
+            let at = n as f32 / parts as f32;
+            let color = if at > place(1.0) - 0.01 { brand::RED } else if at > place(0.5) { brand::GOLD } else { brand::GREEN };
+            let min = pos2(rect.left() + 3.0 + side as f32 * 12.5, rect.bottom() - 4.0 - at * (rect.height() - 6.0) - 2.0);
+            ui.painter().rect_filled(Rect::from_min_size(min, vec2(11.5, 3.2)), 1.0, if at < place(*level) { color } else { color.gamma_multiply(0.18) });
+        }
+    }
+    r.on_hover_text("Level of the left and right side, after the fader");
+}

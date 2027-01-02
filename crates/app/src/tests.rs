@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use dawcast_core::{Clip, Project};
+use dawcast_core::{Clip, MASTER, PluginFormat, Project};
 use dawcast_engine::{Sound, Sounds};
 use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, Role, Vec2, pos2, vec2};
 use egui_kittest::Harness;
@@ -63,6 +63,12 @@ fn click(h: &mut Harness<'_, App>, at: Pos2) {
 fn click_on(h: &mut Harness<'_, App>, name: &str) {
     let at = place(h, name).center();
     click(h, at);
+}
+
+/// What is written below a knob has the same name.
+fn turn(h: &mut Harness<'_, App>, name: &str, up: f32) {
+    let k = h.get_by_role_and_label(Role::Slider, name).rect().center();
+    drag(h, k, k - vec2(0.0, up));
 }
 
 fn press(h: &mut Harness<'_, App>, modifiers: Modifiers, key: Key) {
@@ -396,8 +402,14 @@ fn batch_window_fits() {
 fn nothing_overlaps() {
     let mut h = window();
     let small = vec2(1040.0, 560.0) / crate::brand::SCALE;
-    for (size, asking, wave) in [(SCREEN, false, false), (small, false, false), (small, false, true), (SCREEN, false, true), (SCREEN, true, false)] {
+    let bus = h.state_mut().project.add_bus();
+    let track = h.state().project.tracks[0].id;
+    for strip in [track, track, bus] {
+        h.state_mut().project.add_plugin(strip, PluginFormat::Mc1, "mc1.eq.parametric10", "MC1 10-Band Parametric EQ");
+    }
+    for (size, asking, wave, mixer) in [(SCREEN, false, false, false), (small, false, false, false), (SCREEN, false, false, true), (small, false, false, true), (small, false, true, false), (SCREEN, false, true, false), (SCREEN, true, false, false)] {
         h.set_size(size);
+        h.state_mut().mixer.open = mixer;
         match (wave, h.state().wave.is_some()) {
             (true, false) => h.state_mut().edit_chosen(),
             (false, true) => h.state_mut().close_wave(),
@@ -433,5 +445,108 @@ fn nothing_overlaps() {
                 assert!(both.width() <= 1.0 || both.height() <= 1.0, "{name} and {other} overlap in {size:?}: {a:?} {b:?}");
             }
         }
+    }
+}
+
+#[test]
+fn mixer_faders_buses_and_sends() {
+    let mut h = window();
+    press(&mut h, Modifiers::NONE, Key::X);
+    let f = place(&h, "Volume of one");
+    // Zero lies five sixths up the way of the cap.
+    let cap = pos2(f.center().x, f.bottom() - 26.0 - 60.0 / 72.0 * (f.height() - 52.0));
+    drag(&mut h, cap, cap + vec2(0.0, 23.0));
+    let gain = h.state().project.tracks[0].gain;
+    assert!((-12.5..-8.0).contains(&gain), "the cap follows the pointer: {gain}");
+    click(&mut h, cap);
+    click(&mut h, cap);
+    assert_eq!(h.state().project.tracks[0].gain, 0.0);
+    click_on(&mut h, "Mute two");
+    assert!(h.state().project.tracks[1].mute);
+
+    click_on(&mut h, "Add bus");
+    let bus = h.state().project.buses[0].id;
+    let k = place(&h, "one to Bus 1").center();
+    drag(&mut h, k, k - vec2(0.0, 120.0));
+    let sends = h.state().project.tracks[0].sends.clone();
+    assert!(sends.len() == 1 && sends[0].bus == bus && (-12.0..0.0).contains(&sends[0].gain), "{sends:?}");
+    drag(&mut h, k, k + vec2(0.0, 200.0));
+    assert!(h.state().project.tracks[0].sends.is_empty(), "all the way down it is off");
+    click_on(&mut h, "Output of two");
+    h.get_by_role_and_label(Role::Button, "Bus 1").click();
+    h.run_steps(3);
+    assert_eq!(h.state().project.tracks[1].output, Some(bus));
+    click_on(&mut h, "Remove Bus 1");
+    assert!(h.state().project.buses.is_empty() && h.state().project.tracks[1].output.is_none());
+    press(&mut h, Modifiers::COMMAND, Key::Z);
+    assert_eq!(h.state().project.tracks[1].output, Some(bus), "one step brings it all back");
+
+    click_on(&mut h, "Name of track 1");
+    h.event(Event::Text(" x".into()));
+    h.run_steps(2);
+    h.event(Event::Text("s".into()));
+    h.run_steps(2);
+    let name = h.state().project.tracks[0].name.clone();
+    assert!(name.len() == 6 && !h.state().project.tracks[0].clips.is_empty(), "typing is no command: {name}");
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    press(&mut h, Modifiers::COMMAND, Key::Z);
+    assert_eq!(h.state().project.tracks[0].name, "one", "a new name is one step of undo");
+    press(&mut h, Modifiers::NONE, Key::X);
+    assert!(h.query_by_label("Clip one.wav").is_some());
+}
+
+#[test]
+fn effects_open_turn_and_go() {
+    let mut h = window();
+    press(&mut h, Modifiers::NONE, Key::X);
+    click_on(&mut h, "Add effect to one");
+    h.run_steps(4);
+    h.get_by_label("MC1 10-Band Parametric EQ").click();
+    h.run_steps(4);
+    let values = |h: &Harness<'_, App>| h.state().project.tracks[0].inserts[0].values();
+    // Its window is open. A dot goes where it is dragged.
+    let dot = place(&h, "Dot 5").center();
+    drag(&mut h, dot, dot - vec2(0.0, 46.5));
+    assert!((values(&h)[4] - 12.0).abs() < 1.0, "{:?}", values(&h));
+    assert!((values(&h)[14] - 1_500.0).abs() < 30.0);
+    turn(&mut h, "Width", 30.0);
+    assert!(values(&h)[24] > 1.5, "the knobs below belong to the dragged band");
+    turn(&mut h, "Band 2", 30.0);
+    assert!(values(&h)[1] > 5.0);
+    press(&mut h, Modifiers::COMMAND, Key::Z);
+    assert_eq!(values(&h)[1], 0.0);
+    click_on(&mut h, "Preset");
+    h.get_by_label("Broadcast Voice").click();
+    h.run_steps(3);
+    assert_eq!((values(&h)[0], values(&h)[4], values(&h)[5]), (-3.0, 1.0, 3.0));
+    click_on(&mut h, "Bypass");
+    assert!(h.state().project.tracks[0].inserts[0].bypass);
+
+    h.state_mut().mixer.effects.clear();
+    h.run_steps(3);
+    click_on(&mut h, "More about MC1 10-Band Parametric EQ");
+    click_on(&mut h, "Remove");
+    assert!(h.state().project.tracks[0].inserts.is_empty());
+
+    // The same on the master, with the other two.
+    for name in ["MC1 Compressor / Gate / Limiter", "MC1 Brickwall Limiter"] {
+        click_on(&mut h, "Add a plugin");
+        h.run_steps(4);
+        h.get_by_label(name).click();
+        h.run_steps(4);
+        h.state_mut().mixer.effects.remove(0);
+        h.run_steps(3);
+    }
+    let chain = h.state().project.chain(MASTER).unwrap().clone();
+    assert_eq!(chain.iter().map(|i| i.plugin.as_str()).collect::<Vec<_>>(), ["mc1.dynamics.compressor", "mc1.dynamics.limiter"]);
+    click_on(&mut h, "More about MC1 Brickwall Limiter");
+    click_on(&mut h, "Move up");
+    assert_eq!(h.state().project.master[0].plugin, "mc1.dynamics.limiter");
+    for (n, knob) in [(1, "Threshold"), (0, "Drive")] {
+        let id = h.state().project.master[n].id;
+        h.state_mut().mixer.effects = vec![id];
+        h.run_steps(3);
+        turn(&mut h, knob, 20.0);
+        assert_eq!(h.state().project.master[n].values().len(), if n == 0 { 4 } else { 9 });
     }
 }

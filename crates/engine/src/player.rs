@@ -10,7 +10,7 @@ use dawcast_audio::{OutputSettings, Playback};
 use dawcast_core::Project;
 
 use crate::resample::Resampler;
-use crate::{BLOCK, Rack, Sounds, master, mix};
+use crate::{BLOCK, Desk, Meters, Rack, Sounds};
 
 /// Plays from a place until it is dropped. Mixing has a thread of its own; the device only takes finished sound.
 pub struct Player {
@@ -22,17 +22,14 @@ pub struct Player {
     from: u64,
     late: u64,
     rate: u32,
+    meters: Arc<Meters>,
 }
 
 impl Player {
     /// All plugins in the rack have to be ready. `volume` is for the ear only: meters don't see it.
     pub fn start(p: &Project, sounds: Sounds, rack: Rack, from: u64, settings: &OutputSettings, volume: f32) -> Result<Self> {
-        let mut late = 0;
-        for i in p.master.iter().filter(|i| !i.bypass) {
-            if let Some(r) = rack.get(&i.id) {
-                late += r.prepare(f64::from(p.rate))? as u64;
-            }
-        }
+        let mut desk = Desk::new(p, &rack)?;
+        let (late, meters) = (desk.late(), desk.meters());
         let (output, mut feed) = Playback::open(volume, settings, false)?;
         let project = Arc::new(Mutex::new(Arc::new(p.clone())));
         let (stop, problem) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(None)));
@@ -49,9 +46,8 @@ impl Player {
                 }
                 let p = ours.lock().unwrap_or_else(PoisonError::into_inner).clone();
                 let mut block = vec![0.0; BLOCK * 2];
-                mix(&p, &sounds, at, &mut block);
                 // A plugin that fails is passed by, so the music goes on.
-                if let Err(e) = master(&p, &rack, at, &mut block) {
+                if let Err(e) = desk.run(&p, &sounds, at, &mut block) {
                     trouble.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert(e.to_string());
                 }
                 at += BLOCK as u64;
@@ -64,7 +60,7 @@ impl Player {
             }
         })?;
         output.play()?;
-        Ok(Self { output, project, stop, problem, thread: Some(thread), from, late, rate })
+        Ok(Self { output, project, stop, problem, thread: Some(thread), from, late, rate, meters })
     }
 
     /// Faders, mutes and moved clips, heard after what is already on its way.
@@ -87,6 +83,11 @@ impl Player {
     /// Level and peak of both sides, since last asked.
     pub fn levels(&self) -> [(f32, f32); 2] {
         self.output.levels()
+    }
+
+    /// Those of tracks, buses and our own effects. A little ahead of what is heard.
+    pub fn meters(&self) -> &Meters {
+        &self.meters
     }
 
     pub fn gaps(&self) -> u64 {

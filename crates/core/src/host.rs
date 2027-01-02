@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 pub enum PluginFormat {
     Au,
     Vst3,
+    /// One of our own effects, which runs inside the program.
+    Mc1,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

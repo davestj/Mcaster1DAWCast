@@ -93,7 +93,36 @@ pub struct Track {
     pub mute: bool,
     pub solo: bool,
     pub clips: Vec<Clip>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inserts: Vec<Insert>,
+    /// What goes to buses as well, after its own fader.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sends: Vec<Send>,
+    /// The bus it goes to, or the master.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<u64>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Send {
+    pub bus: u64,
+    /// In decibels.
+    pub gain: f32,
+}
+
+/// Several tracks together, with plugins and a fader in common. Goes to the master.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Bus {
+    pub id: u64,
+    pub name: String,
+    pub gain: f32,
+    pub pan: f32,
+    pub mute: bool,
+    pub inserts: Vec<Insert>,
+}
+
+/// Where a chain of plugins belongs: the id of a track or bus, or this.
+pub const MASTER: u64 = 0;
 
 /// What players show. Goes into every exported file that has a place for it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -114,11 +143,11 @@ pub struct Tags {
 pub struct Insert {
     pub id: u64,
     pub format: PluginFormat,
-    /// Audio Unit code, or path of a VST3.
+    /// Audio Unit code, path of a VST3, or the id of one of our own effects.
     pub plugin: String,
     pub name: String,
     pub bypass: bool,
-    /// All its settings, in base 64; empty for the ones it starts with.
+    /// All its settings, in base 64; empty for the ones it starts with. Of our own effects, a list of values.
     pub state: String,
 }
 
@@ -130,6 +159,15 @@ impl Insert {
     pub fn keep(&mut self, settings: &[u8]) {
         self.state = BASE64.encode(settings);
     }
+
+    /// Settings of our own effects. Missing ones are normal.
+    pub fn values(&self) -> Vec<f32> {
+        serde_json::from_str(&self.state).unwrap_or_default()
+    }
+
+    pub fn set_values(&mut self, values: &[f32]) {
+        self.state = serde_json::to_string(values).unwrap_or_default();
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -138,6 +176,8 @@ pub struct Project {
     pub rate: u32,
     next: u64,
     pub tracks: Vec<Track>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub buses: Vec<Bus>,
     /// In decibels.
     pub master_gain: f32,
     pub master: Vec<Insert>,
@@ -147,7 +187,7 @@ pub struct Project {
 
 impl Default for Project {
     fn default() -> Self {
-        Self { version: 1, rate: RATE, next: 1, tracks: Vec::new(), master_gain: 0.0, master: Vec::new(), tags: Tags::default() }
+        Self { version: 1, rate: RATE, next: 1, tracks: Vec::new(), buses: Vec::new(), master_gain: 0.0, master: Vec::new(), tags: Tags::default() }
     }
 }
 
@@ -166,14 +206,68 @@ impl Project {
         let (track, clip) = (self.id(), self.id());
         let name = file.file_stem().map_or_else(|| "Track".into(), |n| n.to_string_lossy().into_owned());
         let clips = vec![Clip { id: clip, source: file.into(), offset: 0, length, start, fade_in: 0, fade_out: 0, marks: Vec::new() }];
-        self.tracks.push(Track { id: track, name, gain: 0.0, pan: 0.0, mute: false, solo: false, clips });
+        self.tracks.push(Track { id: track, name, gain: 0.0, pan: 0.0, mute: false, solo: false, clips, inserts: Vec::new(), sends: Vec::new(), output: None });
         clip
     }
 
-    pub fn add_plugin(&mut self, format: PluginFormat, plugin: &str, name: &str) -> u64 {
+    /// At the end of the chain of a strip. `None` if there is no such strip.
+    pub fn add_plugin(&mut self, strip: u64, format: PluginFormat, plugin: &str, name: &str) -> Option<u64> {
         let id = self.id();
-        self.master.push(Insert { id, format, plugin: plugin.into(), name: name.into(), bypass: false, state: String::new() });
+        self.chain_mut(strip)?.push(Insert { id, format, plugin: plugin.into(), name: name.into(), bypass: false, state: String::new() });
+        Some(id)
+    }
+
+    /// The plugins of a track, a bus or the master.
+    pub fn chain(&self, strip: u64) -> Option<&Vec<Insert>> {
+        let track = self.tracks.iter().find(|t| t.id == strip).map(|t| &t.inserts);
+        if strip == MASTER { Some(&self.master) } else { track.or_else(|| self.buses.iter().find(|b| b.id == strip).map(|b| &b.inserts)) }
+    }
+
+    pub fn chain_mut(&mut self, strip: u64) -> Option<&mut Vec<Insert>> {
+        if strip == MASTER {
+            return Some(&mut self.master);
+        }
+        let track = self.tracks.iter_mut().find(|t| t.id == strip).map(|t| &mut t.inserts);
+        track.or_else(|| self.buses.iter_mut().find(|b| b.id == strip).map(|b| &mut b.inserts))
+    }
+
+    /// Every plugin, wherever it is.
+    pub fn inserts(&self) -> impl Iterator<Item = &Insert> {
+        self.tracks.iter().flat_map(|t| &t.inserts).chain(self.buses.iter().flat_map(|b| &b.inserts)).chain(&self.master)
+    }
+
+    pub fn inserts_mut(&mut self) -> impl Iterator<Item = &mut Insert> {
+        self.tracks.iter_mut().flat_map(|t| &mut t.inserts).chain(self.buses.iter_mut().flat_map(|b| &mut b.inserts)).chain(&mut self.master)
+    }
+
+    pub fn remove_plugin(&mut self, id: u64) {
+        self.tracks.iter_mut().map(|t| &mut t.inserts).chain(self.buses.iter_mut().map(|b| &mut b.inserts)).chain([&mut self.master]).for_each(|c| c.retain(|i| i.id != id));
+    }
+
+    /// One place earlier in its chain.
+    pub fn raise_plugin(&mut self, id: u64) {
+        let chains = self.tracks.iter_mut().map(|t| &mut t.inserts).chain(self.buses.iter_mut().map(|b| &mut b.inserts)).chain([&mut self.master]);
+        for c in chains {
+            if let Some(n @ 1..) = c.iter().position(|i| i.id == id) {
+                c.swap(n, n - 1);
+            }
+        }
+    }
+
+    pub fn add_bus(&mut self) -> u64 {
+        let id = self.id();
+        let name = (1..).map(|n| format!("Bus {n}")).find(|n| self.buses.iter().all(|b| b.name != *n)).unwrap_or_default();
+        self.buses.push(Bus { id, name, gain: 0.0, pan: 0.0, mute: false, inserts: Vec::new() });
         id
+    }
+
+    /// What went to it goes to the master.
+    pub fn remove_bus(&mut self, id: u64) {
+        self.buses.retain(|b| b.id != id);
+        for t in &mut self.tracks {
+            t.sends.retain(|s| s.bus != id);
+            t.output = t.output.filter(|o| *o != id);
+        }
     }
 
     pub fn clip_mut(&mut self, id: u64) -> Option<&mut Clip> {
@@ -217,7 +311,9 @@ impl Project {
         let part = file.with_extension("dawcast-part");
         // Programs before 2.0.5 don't know about edits, and would play something else.
         let edited = self.tracks.iter().flat_map(|t| &t.clips).any(|c| !c.source.edits.is_empty());
-        let p = Self { version: if edited { 2 } else { 1 }, ..self.clone() };
+        // Those before 2.0.7 know plugins on the master only, and none of our own.
+        let mixed = !self.buses.is_empty() || self.tracks.iter().any(|t| !t.inserts.is_empty()) || self.master.iter().any(|i| i.format == PluginFormat::Mc1);
+        let p = Self { version: if mixed { 3 } else if edited { 2 } else { 1 }, ..self.clone() };
         std::fs::write(&part, serde_json::to_vec_pretty(&p)?).with_context(|| format!("{} can't be written", file.display()))?;
         std::fs::rename(&part, file)?;
         Ok(())
@@ -226,7 +322,7 @@ impl Project {
     pub fn load(file: &Path) -> Result<Self> {
         let text = std::fs::read(file).with_context(|| format!("{} can't be read", file.display()))?;
         let mut p: Self = serde_json::from_slice(&text).context("this isn't a project of Mcaster1DAWCast 2")?;
-        ensure!((1..=2).contains(&p.version) && p.rate == RATE, "this project needs a newer version");
+        ensure!((1..=3).contains(&p.version) && p.rate == RATE, "this project needs a newer version");
         p.version = 1;
         Ok(p)
     }
@@ -333,7 +429,7 @@ mod tests {
     fn saves_and_loads_with_plugin_settings() {
         let mut p = Project::default();
         p.add_file(Path::new("a.wav"), 1000, 0);
-        p.add_plugin(PluginFormat::Au, "aufx:Mstr:LNDR", "LANDR Mastering Pro");
+        p.add_plugin(MASTER, PluginFormat::Au, "aufx:Mstr:LNDR", "LANDR Mastering Pro");
         p.master[0].keep(&[0, 255, 7]);
         let file = std::env::temp_dir().join(format!("dawcast-{}.dawcast", std::process::id()));
         p.save(&file).unwrap();
@@ -352,5 +448,36 @@ mod tests {
         assert!(!p.heard(&p.tracks[0]) && p.heard(&p.tracks[1]));
         p.tracks[1].mute = true;
         assert!(!p.heard(&p.tracks[1]));
+    }
+
+    #[test]
+    fn buses_and_plugins_keep_their_places() {
+        let mut p = Project::default();
+        p.add_file(Path::new("a.wav"), 1_000, 0);
+        let track = p.tracks[0].id;
+        let (one, two) = (p.add_bus(), p.add_bus());
+        p.remove_bus(one);
+        assert_eq!(p.add_bus(), two + 1);
+        assert_eq!(p.buses.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), ["Bus 2", "Bus 1"]);
+        (p.tracks[0].output, p.tracks[0].sends) = (Some(two), vec![Send { bus: two, gain: -6.0 }, Send { bus: two + 1, gain: 0.0 }]);
+        let a = p.add_plugin(track, PluginFormat::Mc1, "mc1.eq.parametric10", "EQ").unwrap();
+        let b = p.add_plugin(track, PluginFormat::Mc1, "mc1.dynamics.limiter", "Limiter").unwrap();
+        p.add_plugin(two, PluginFormat::Mc1, "mc1.dynamics.limiter", "Limiter").unwrap();
+        assert!(p.add_plugin(999, PluginFormat::Mc1, "x", "x").is_none());
+        p.chain_mut(track).unwrap()[0].set_values(&[1.5, -3.0]);
+        p.raise_plugin(b);
+        p.raise_plugin(b);
+        assert_eq!(p.chain(track).unwrap().iter().map(|i| i.id).collect::<Vec<_>>(), [b, a]);
+        let file = std::env::temp_dir().join(format!("dawcast-buses-{}.dawcast", std::process::id()));
+        p.save(&file).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        let q = Project::load(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert!(text.contains("\"version\": 3") && p == q);
+        assert_eq!(q.chain(track).unwrap()[1].values(), [1.5, -3.0]);
+        p.remove_bus(two);
+        assert!(p.tracks[0].output.is_none() && p.tracks[0].sends.len() == 1 && p.inserts().count() == 2);
+        p.remove_plugin(a);
+        assert_eq!(p.inserts().count(), 1);
     }
 }

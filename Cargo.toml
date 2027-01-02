@@ -4,7 +4,7 @@ members = ["crates/*"]
 default-members = ["crates/app"]
 
 [workspace.package]
-version = "2.0.6-alpha"
+version = "2.0.7-alpha"
 edition = "2024"
 rust-version = "1.95"
 authors = ["Dave St. John"]
@@ -14,6 +14,7 @@ publish = false
 # In step with Mcaster1MovieMate, where host and audio come from.
 [workspace.dependencies]
 dawcast-core = { path = "crates/core" }
+mc1 = { path = "crates/mc1" }
 dawcast-audio = { path = "crates/audio" }
 dawcast-host = { path = "crates/host" }
 dawcast-engine = { path = "crates/engine" }
@@ -61,3 +62,7 @@ opt-level = 3
 
 [profile.dev.package.flac]
 opt-level = 3
+
+# Its tests go through minutes of sound.
+[profile.dev.package.mc1]
+opt-level = 2

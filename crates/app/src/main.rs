@@ -5,7 +5,9 @@ mod app;
 mod batch;
 mod brand;
 mod controls;
+mod effects;
 mod keep;
+mod mixer;
 mod record;
 mod spectrum;
 #[cfg(test)]
@@ -17,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
-use dawcast_core::Project;
+use dawcast_core::{MASTER, PluginFormat, Project};
 use dawcast_engine::{Depth, Format, Sound, Sounds, Target, export, prepare};
 use eframe::egui;
 
@@ -48,6 +50,9 @@ pub struct Options {
     pub ask: bool,
     /// Start in the wave editor, with the first clip.
     pub edit: bool,
+    /// Start in the mixer, with the windows of our own effects open that are on these places of the project's list.
+    pub mixer: bool,
+    pub effects: Vec<usize>,
     /// Show its frequencies.
     pub spectrum: bool,
     /// Selected frequencies.
@@ -82,6 +87,8 @@ fn options() -> Result<Options> {
             "--lossless" => o.lossless = true,
             "--ask" => o.ask = true,
             "--edit" => o.edit = true,
+            "--mixer" => o.mixer = true,
+            "--effect" => o.effects.push(next()?.parse()?),
             "--spectrum" => (o.edit, o.spectrum) = (true, true),
             "--band" => {
                 let text = next()?;
@@ -128,10 +135,15 @@ fn gather(o: &Options) -> Result<(Project, Sounds)> {
     }
     prepare(&p, &mut sounds);
     if !o.plugins.is_empty() {
-        let all = dawcast_host::list(None);
+        let ours = o.plugins.iter().all(|id| mc1::find(id).is_some());
+        let all = if ours { Vec::new() } else { dawcast_host::list(None) };
         for id in &o.plugins {
+            if let Some(a) = mc1::find(id) {
+                p.add_plugin(MASTER, PluginFormat::Mc1, a.id, a.name);
+                continue;
+            }
             let f = all.iter().find(|f| f.id == *id).with_context(|| format!("the plugin {id} isn't installed"))?;
-            p.add_plugin(f.format, &f.id, &f.name);
+            p.add_plugin(MASTER, f.format, &f.id, &f.name);
         }
     }
     if let Some(t) = &o.title {
@@ -176,7 +188,10 @@ fn main() -> Result<()> {
             controls::install(cc.wgpu_render_state.as_ref().ok_or("there is no graphics processor")?);
             let band = o.band;
             let (edit, select, play, spectral) = (o.edit, o.select, o.play.is_some(), o.spectrum);
+            let ours: Vec<u64> = project.inserts().map(|i| i.id).collect();
+            let (mixer, effects) = (o.mixer, o.effects.iter().filter_map(|n| ours.get(*n).copied()).collect());
             let mut app = app::App::new(o, project, sounds);
+            (app.mixer.open, app.mixer.effects) = (mixer, effects);
             if edit {
                 app.edit_chosen();
                 if let Some(w) = &mut app.wave { (w.spectral, w.band) = (spectral, band) }

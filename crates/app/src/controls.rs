@@ -18,6 +18,7 @@ pub enum Kind {
     Stop = 2,
     Start = 3,
     Record = 4,
+    Fader = 5,
 }
 
 struct Gpu {
@@ -161,6 +162,42 @@ pub fn knob(ui: &mut Ui, value: &mut f32, range: std::ops::RangeInclusive<f32>, 
     }
     *value = value.clamp(low, high);
     draw(ui, rect, Kind::Knob, (*value - low) / (high - low), &r, color, false);
+    let now = f64::from(*value);
+    r.widget_info(|| egui::WidgetInfo::slider(true, now, name));
+    let changed = *value != before;
+    let begins = r.drag_started() || changed && !r.dragged();
+    r.on_hover_text(format!("{name}: {shown}\nDrag up or down, with Shift for small steps. Double click to reset."));
+    Turn { changed, begins }
+}
+
+/// A knob that is a slide, with its loud end at the top.
+pub fn fader(ui: &mut Ui, value: &mut f32, range: std::ops::RangeInclusive<f32>, normal: f32, size: egui::Vec2, name: &str, shown: &str) -> Turn {
+    let (rect, r) = ui.allocate_exact_size(size, Sense::click_and_drag());
+    let (low, high, before) = (*range.start(), *range.end(), *value);
+    let way = size.y - size.x;
+    if r.dragged() {
+        let fine = if ui.input(|i| i.modifiers.shift) { 0.1 } else { 1.0 };
+        *value -= r.drag_delta().y / way * (high - low) * fine;
+    }
+    if r.has_focus() {
+        let steps = ui.input_mut(|i| {
+            let mut n = |k| i.count_and_consume_key(egui::Modifiers::NONE, k) as f32;
+            n(Key::ArrowUp) - n(Key::ArrowDown)
+        });
+        *value += steps * 0.5;
+    }
+    if r.double_clicked() {
+        *value = normal;
+    }
+    *value = value.clamp(low, high);
+    let y = |v: f32| rect.bottom() - size.x / 2.0 - (v - low) / (high - low) * way;
+    let p = ui.painter();
+    for db in [12, 6, 0, -6, -12, -24, -36, -48, -60] {
+        let long = if db == 0 { 20.0 } else { 14.0 };
+        p.hline(rect.center().x - long..=rect.center().x + long, y(db as f32), egui::Stroke::new(1.0, if db == 0 { brand::NAVY } else { brand::BORDER }));
+    }
+    p.rect_filled(Rect::from_center_size(rect.center(), vec2(5.0, size.y - 12.0)), 2.5, brand::NAVY);
+    draw(ui, Rect::from_center_size(egui::pos2(rect.center().x, y(*value)), vec2(size.x, size.x)), Kind::Fader, 0.0, &r, brand::GOLD, false);
     let now = f64::from(*value);
     r.widget_info(|| egui::WidgetInfo::slider(true, now, name));
     let changed = *value != before;

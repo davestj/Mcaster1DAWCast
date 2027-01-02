@@ -11,7 +11,7 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 env:
-  TESTED: -p dawcast-core -p dawcast-engine -p mcaster1dawcast
+  TESTED: -p mc1 -p dawcast-core -p dawcast-engine -p mcaster1dawcast
 defaults:
   run:
     shell: bash

@@ -141,6 +141,7 @@ fn main_loop(out: &Out, shared: &OnceLock<Shared>, orders: &Receiver<(u8, Vec<u8
     let effect: Box<dyn Effect> = match load.format {
         #[cfg(target_os = "macos")]
         Format::Au => Box::new(AudioUnitPlugin::load(&load.id, load.rate, load.instrument, load.offline)?),
+        Format::Mc1 => bail!("our own effects need no process"),
         Format::Vst3 => Box::new(Vst3Plugin::load(&load.id, load.rate, load.instrument, load.offline)?),
         #[cfg(not(target_os = "macos"))]
         Format::Au => bail!("Audio Units work on macOS only"),

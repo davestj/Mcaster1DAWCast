@@ -51,6 +51,15 @@ const SWEEP = 2.36;
 
 // Distance, and which material.
 fn map(p: vec3f) -> vec2f {
+    if c.state.x == 5.0 {
+        // The cap of a fader, hollowed for a finger.
+        let body = box2(p.xy, vec2f(0.46, 0.78)) - 0.06;
+        let high = 0.16 + 0.24 * p.y * p.y;
+        let cap = (extrude(body, p.z - 0.1, high) - 0.02) * 0.8;
+        let mark = (extrude(box2(p.xy, vec2f(0.5, 0.05)), p.z - 0.1, high + 0.02) - 0.02) * 0.8;
+        if mark < cap { return vec2f(mark, 2.0); }
+        return vec2f(cap, 1.0);
+    }
     let ring = vec2f(disc(p + vec3f(0.0, 0.0, 0.12), 1.0, 0.12, 0.05), 0.0);
     if c.state.x == 0.0 {
         let a = atan2(p.x, p.y);

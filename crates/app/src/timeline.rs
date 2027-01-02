@@ -304,6 +304,7 @@ pub fn keys(app: &mut App, ctx: &egui::Context) {
     if app.wave.is_some() {
         return wave::keys(app, ctx);
     }
+    if pressed(M::NONE, Key::X) { app.show_mixer() }
     if pressed(M::NONE, Key::E) { app.edit_chosen() }
     if pressed(M::NONE, Key::S) { app.split() }
     if pressed(M::NONE, Key::F) { app.fit = true }

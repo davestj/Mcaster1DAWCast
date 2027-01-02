@@ -24,7 +24,7 @@ fn one() -> (Project, Sounds, u64) {
 fn heard(p: &Project, sounds: &mut Sounds) -> Vec<[f32; 2]> {
     prepare(p, sounds);
     let mut out = vec![0.0; p.length() as usize * 2];
-    mix(p, sounds, 0, &mut out);
+    mix(p, sounds, 0, &mut out).unwrap();
     out.as_chunks::<2>().0.to_vec()
 }
 

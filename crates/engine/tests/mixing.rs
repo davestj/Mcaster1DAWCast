@@ -66,7 +66,7 @@ fn a_moved_clip_starts_exactly_there_and_faders_count() {
     p.tracks[0].gain = -6.0;
     p.tracks[0].pan = 1.0;
     let mut out = vec![9.0; 2_048 * 2];
-    mix(&p, &sounds, 0, &mut out);
+    mix(&p, &sounds, 0, &mut out).unwrap();
     assert!(out[..1400].iter().chain(&out[3400..]).all(|s| *s == 0.0));
     assert!(out[1400..3400].chunks(2).zip(&sound).all(|(o, s)| o[0] == 0.0 && (o[1] - s[1] * 0.501_187).abs() < 1e-5));
 }
@@ -88,8 +88,8 @@ fn fades_are_heard() {
     let mut out = vec![0.0; 4_000];
     // In two blocks: a fade goes on across them.
     let (a, b) = out.split_at_mut(1_400);
-    mix(&p, &sounds, 0, a);
-    mix(&p, &sounds, 700, b);
+    mix(&p, &sounds, 0, a).unwrap();
+    mix(&p, &sounds, 700, b).unwrap();
     let at = |frame: usize| out[frame * 2];
     assert!(at(0) == 0.0 && at(1_200) == 0.5 && at(1_999) < 0.01);
     assert!((at(500) - 0.353_55).abs() < 1e-3 && (at(1_750) - 0.353_55).abs() < 1e-3);

@@ -2,13 +2,13 @@
 
 use std::path::Path;
 
-use anyhow::{Context, Result, ensure};
-use dawcast_core::Project;
+use anyhow::{Result, ensure};
+use dawcast_core::{PluginFormat, Project};
 use ebur128::{EbuR128, Mode};
 
 use crate::formats::{Output, Target};
 use crate::resample::Resampler;
-use crate::{BLOCK, Rack, Sounds, launch, master, mix};
+use crate::{BLOCK, Desk, Rack, Sounds, launch};
 
 /// No sample between the samples may be louder than this, in decibels. Leaves room for MP3 and its like.
 const CEILING: f64 = -1.0;
@@ -35,18 +35,15 @@ pub fn measure(frames: &[[f32; 2]]) -> Result<(Option<f64>, f64)> {
 fn render(p: &Project, sounds: &Sounds, mut progress: impl FnMut(f32) -> bool, mut take: impl FnMut(&[f32]) -> Result<()>) -> Result<()> {
     let length = p.length();
     let mut rack = Rack::new();
-    for i in p.master.iter().filter(|i| !i.bypass) {
+    for i in p.inserts().filter(|i| !i.bypass && i.format != PluginFormat::Mc1) {
         rack.insert(i.id, launch(i, true)?);
     }
-    let mut late = 0;
-    for i in p.master.iter().filter(|i| !i.bypass) {
-        late += rack[&i.id].prepare(f64::from(p.rate)).with_context(|| i.name.clone())? as u64;
-    }
+    let mut desk = Desk::new(p, &rack)?;
+    let late = desk.late();
     let (mut at, mut block) = (0, vec![0.0; BLOCK * 2]);
     // What plugins hold back is waited for at the end and left out at the beginning.
     while at < length + late {
-        mix(p, sounds, at, &mut block);
-        master(p, &rack, at, &mut block)?;
+        desk.run(p, sounds, at, &mut block)?;
         let keep = late.saturating_sub(at).min(BLOCK as u64) as usize..(length + late - at).min(BLOCK as u64) as usize;
         take(block.get(keep.start * 2..keep.end * 2).unwrap_or_default())?;
         at += BLOCK as u64;
