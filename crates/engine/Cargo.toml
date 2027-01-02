@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+midly = "0.5"
 mc1.workspace = true
 anyhow.workspace = true
 serde.workspace = true

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Tempo, bars and loops, in the panel for music.
 
+use dawcast_core::{Instrument, Tempo, TempoChange};
 use dawcast_engine::guess_beats;
 use eframe::egui::{self, RichText, Ui, vec2};
 
@@ -31,11 +32,12 @@ impl App {
 
     pub fn toggle_loop(&mut self) {
         let Some(c) = self.chosen.and_then(|c| self.clip(c)) else { return self.say("Click a clip first") };
+        if c.notes.is_some() { return self.say("Notes always follow the tempo. Drag the end of the clip to repeat them.") }
         if c.repeat.is_some() {
             self.loop_chosen(None);
             return self.say("An ordinary clip again, at its own tempo");
         }
-        let beats = guess_beats(&c.source.name(), c.length as f64 / f64::from(self.project.rate), self.project.tempo.bpm);
+        let beats = guess_beats(&c.source.name(), c.length as f64 / f64::from(self.project.rate), self.project.tempo_at(c.start).bpm);
         self.loop_chosen(Some(beats));
         self.say(format!("A loop of {beats} beats, which follows the tempo. Drag its end to repeat it."));
     }
@@ -52,6 +54,50 @@ impl App {
         s.bars = !s.bars;
         if let Err(e) = s.save() { self.complain(format!("The settings can't be saved: {e}")) }
     }
+}
+
+/// Where the tempo changes, and a button for one more.
+fn changes(app: &mut App, ui: &mut Ui, half: f32) {
+    let busy = app.recorder.busy();
+    let (first, old) = (app.project.tempo, app.project.tempos.clone());
+    let (mut new, mut gone, mut begins) = (old.clone(), None, false);
+    for (n, c) in new.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            let mut bar = c.bar + 1;
+            let r = ui.add_enabled(!busy, egui::DragValue::new(&mut bar).range(2..=9_999).speed(0.1).prefix("Bar ")).on_hover_text("The bar where this tempo begins");
+            brand::name(ui, &r, &format!("Bar of tempo {}", n + 2));
+            begins |= r.drag_started() || r.gained_focus();
+            // Changes keep their order.
+            let (low, high) = (n.checked_sub(1).map_or(1, |p| old[p].bar + 1), old.get(n + 1).map_or(u32::MAX, |x| x.bar - 1));
+            c.bar = (bar - 1).clamp(low, high.max(low));
+            let r = ui.add_enabled(!busy, egui::DragValue::new(&mut c.tempo.bpm).range(Tempo::RANGE).speed(0.5).max_decimals(1).suffix(" BPM")).on_hover_text("Beats in a minute from this bar on");
+            brand::name(ui, &r, &format!("Tempo {}", n + 2));
+            begins |= r.drag_started() || r.gained_focus();
+            ui.add_enabled_ui(!busy, |ui| {
+                let beats = c.tempo.beats;
+                let l = egui::ComboBox::from_id_salt(("beats", n)).width(44.0).selected_text(format!("{beats}/4")).show_ui(ui, |ui| for b in 2..=7 { ui.selectable_value(&mut c.tempo.beats, b, format!("{b}/4")); });
+                brand::name(ui, &l.response, &format!("Beats in a bar {}", n + 2));
+                begins |= c.tempo.beats != beats;
+            });
+            let r = ui.add_enabled(!busy, egui::Button::new("x").min_size(vec2(22.0, 22.0))).on_hover_text("The tempo before goes on instead");
+            brand::name(ui, &r, &format!("Remove tempo {}", n + 2));
+            if r.clicked() { gone = Some(n) }
+        });
+    }
+    let (bar, _) = app.project.times().bar(app.playhead() as f64);
+    let there = bar == 0 || old.iter().any(|c| c.bar == bar);
+    let b = egui::Button::new("Change tempo here");
+    let r = ui.add_enabled_ui(!busy && !there, |ui| ui.add_sized([half * 2.0 + 4.0, 26.0], b)).inner;
+    if r.on_hover_text("Another tempo from the bar at the playhead on").on_disabled_hover_text("Move the playhead to a later bar first").clicked() {
+        new.push(TempoChange { bar, tempo: app.project.tempo_at(app.playhead()) });
+        begins = true;
+    }
+    if let Some(n) = gone {
+        new.remove(n);
+        begins = true;
+    }
+    if begins { app.remember() }
+    if new != old { app.set_tempos(first, new) }
 }
 
 pub fn panel(app: &mut App, ui: &mut Ui) {
@@ -75,12 +121,28 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
         }
     });
 
+    changes(app, ui, half);
+    ui.add_enabled_ui(!busy, |ui| {
+        let b = egui::ComboBox::from_id_salt("add instrument").width(ui.available_width() - 8.0).selected_text("Add an instrument").show_ui(ui, |ui| {
+            for i in Instrument::ALL { if ui.selectable_label(false, i.name()).clicked() { app.add_instrument(i) } }
+        });
+        brand::name(ui, &b.response, "Add an instrument");
+        b.response.on_hover_text("A new track for notes, with a first pattern at the playhead. You can choose a plugin afterwards.");
+    });
+
     ui.add_space(4.0);
     ui.label(brand::heading("Chosen clip", 14.0));
     let Some(c) = app.chosen.and_then(|c| app.clip(c)).cloned() else {
         ui.label(RichText::new("Click a clip to loop it or to change its pitch.").color(brand::MUTED));
         return;
     };
+    if c.notes.is_some() {
+        ui.horizontal(|ui| {
+            if ui.add_enabled(!busy, egui::Button::new("Open notes").min_size(vec2(half, 26.0))).on_hover_text("Edit the notes in the piano roll (double-click the clip)").clicked() { app.open_roll(c.id) }
+            if ui.add_enabled(!busy, egui::Button::new("Once more").min_size(vec2(half, 26.0))).on_hover_text("The same clip again, right behind this one (D)").clicked() { app.repeat_chosen() }
+        });
+        return;
+    }
     ui.add_enabled_ui(!busy, |ui| {
         ui.horizontal(|ui| {
             if toggle(ui, c.repeat.is_some(), "Loop", "The clip follows the tempo, and its end can be dragged to repeat it (L)") { app.toggle_loop() }

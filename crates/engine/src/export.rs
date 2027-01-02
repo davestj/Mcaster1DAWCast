@@ -46,7 +46,7 @@ pub fn measure(frames: &[[f32; 2]]) -> Result<(Option<f64>, f64)> {
 
 /// Everything from the first to the last frame, through plugins of its own.
 fn render(p: &Project, sounds: &Sounds, mut progress: impl FnMut(f32) -> bool, mut take: impl FnMut(&[f32]) -> Result<()>) -> Result<()> {
-    let length = p.length();
+    let length = p.finish();
     let mut rack = Rack::new();
     for i in p.inserts().filter(|i| !i.bypass && i.format != PluginFormat::Mc1) {
         rack.insert(i.id, launch(i, true)?);
@@ -77,9 +77,9 @@ pub fn check(p: &Project, sounds: &Sounds, progress: impl FnMut(f32) -> bool) ->
 
 /// The finished mix as a file. `progress` gets parts of 1 and stops it with `false`.
 pub fn export(p: &Project, sounds: &Sounds, file: &Path, target: &Target, mut progress: impl FnMut(f32) -> bool) -> Result<Made> {
-    let length = p.length();
+    let length = p.finish();
     ensure!(length > 0, "there is nothing to export");
-    let missing = p.tracks.iter().flat_map(|t| &t.clips).find(|c| !sounds.contains_key(&c.source));
+    let missing = p.tracks.iter().flat_map(|t| &t.clips).find(|c| c.notes.is_none() && !sounds.contains_key(&c.source));
     ensure!(missing.is_none(), "{} isn't there", missing.map_or_else(String::new, |c| c.source.file.display().to_string()));
     let (mut volume, mut made) = (1.0, Made::default());
     let twice = target.loudness.is_some() || target.safe;

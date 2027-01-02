@@ -3,7 +3,7 @@
 Digital audio workstation in Rust. Plan and decisions: `docs/PLAN.md`. Notes that don't belong in this public repo: `docs/NOTES.local.md`.
 The C++ app in `../Mcaster1DAWCast_OLD` is a read-only reference and holds the old history. Never push from there.
 
-## State: phase 3 done, 2.0.20-alpha
+## State: phase 3 done, 2.0.21-alpha
 
 Works: files on tracks (WAV, AIFF, FLAC, MP3, M4A, Ogg Vorbis and Opus), moving, splitting, trimming, fades, undo, volume, pan,
 mute, solo, recording while the rest plays, choice of devices, mixer with buses and sends, AU and VST3 on tracks, buses and the master, projects, recovery after a crash, export
@@ -65,7 +65,13 @@ Limits for now: every edit renders the whole file again, in the window's thread;
   guitar is recorded. Metronome and count-in are in `Player` (`Beat`), only for the ear. `Project::tempo` is the song's. `--guitar` in test runs
   prints the delay.
 - `core/src/loops.rs`: loops (`Clip::repeat`, in beats), pitch and `set_tempo`. Stretched sound is the last edit of a `Source` (`Change::Fit`), made by
-  `engine/src/stretch.rs`, which leaves drum hits as they are. One tempo for the whole song so far. `app/src/song.rs` has the controls.
+  `engine/src/stretch.rs`, which leaves drum hits as they are. `app/src/song.rs` has the controls.
+- `core/src/times.rs`: `Project::times()` goes from beats to frames and back over all tempos; never multiply by `tempo.beat()` for a place in the song.
+  Audio loops have one tempo each and are cut where it changes (`cut_loops`, `settle_loops`); notes go across.
+- `core/src/notes.rs`: clips with notes (`Clip::notes`, `repeat` is the pattern's length), on tracks with `Track::instrument`, played by
+  `engine/src/synth.rs` or the plugin in `Track::player`. `engine/src/midi.rs` reads and writes files. `app/src/roll.rs` is the piano roll (`--notes`),
+  `app/src/hands.rs` and `engine/src/hands.rs` keyboards: with an output of their own, except for a plugin while the tracks play; then the
+  player takes the keys along. `Project::finish` is the end with the last notes' fading. No pitch bend yet.
 - `app/src/basic.rs`: Basic mode, without mixer and automation. `app/src/help.rs`: the guide; every new control or key goes into it.
   `--basic` and `--help-window` in test runs.
 - `core/src/automation.rs`: lines of points (`Control`, `Lane`); `desk.rs` follows them every 64 frames, plugins in other processes every block;

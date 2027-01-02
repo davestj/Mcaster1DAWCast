@@ -14,7 +14,7 @@ pub struct Help {
 }
 
 /// Name and text. Lines that begin with "- " are steps or points, others paragraphs.
-pub const TOPICS: [(&str, &str); 16] = [
+pub const TOPICS: [(&str, &str); 17] = [
     ("First steps", "Mcaster1DAWCast records, edits, mixes and masters sound.\n\
         - Press Add files, or drop sound files on the window. Each one gets a track.\n\
         - Press Play, or the space bar. Click the ruler at the top to go to another place.\n\
@@ -40,7 +40,17 @@ pub const TOPICS: [(&str, &str); 16] = [
         - If a loop plays at half or double speed, choose another number of beats beside Loop. Loops made for ACID know their beats by themselves.\n\
         - Pitch moves a clip up or down by semitones.\n\
         - D puts the same clip once more behind itself.\n\
-        If you change the tempo, loops stay on their beats. Ordinary clips stay where they are."),
+        - Change tempo here sets another tempo from the bar at the playhead on. Each change has a row of its own, where you can move or remove it.\n\
+        If you change the tempo, loops and notes stay on their beats. Ordinary clips stay where they are. Loops are cut where the tempo changes."),
+    ("Notes and MIDI", "Add an instrument, in Pro below the tempo, makes a track for notes and opens the piano roll. MIDI files can be dropped into the window; each part gets a track of its own.\n\
+        - Double-click adds a note or removes it. Drag a note to move it, or its end to make it longer. Notes are caught by the lines; hold Alt to move freely.\n\
+        - Drag over empty space to choose several notes, or click them with Shift. Cmd+C and Cmd+V copy them to the playhead.\n\
+        - Below the notes is their loudness. Drag the dots.\n\
+        - Up and Down move the chosen notes by a semitone, with Shift by an octave.\n\
+        - The list at the top chooses what plays: a built-in instrument, or any instrument plugin on this computer.\n\
+        - A MIDI keyboard plays the notes that are open, and so do the keys at the left. Record keys counts one bar, then records from the playhead on.\n\
+        - Drag the end of the clip on its track to repeat the pattern.\n\
+        - Save MIDI writes all notes of the song to a file for other programs. Pitch bends are neither read nor written."),
     ("Wave editor", "Double click a clip, or choose it and press Edit.\n\
         - Drag over the wave to select a part. Without a selection, a tool works on the whole clip.\n\
         - Cut, copy, paste, delete, silence, change the level, normalize, fade or reverse it.\n\

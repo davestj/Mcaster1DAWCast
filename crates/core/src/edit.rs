@@ -60,7 +60,7 @@ impl From<&Path> for Source {
 impl Source {
     /// All files it is made of.
     pub fn files(&self, all: &mut BTreeSet<PathBuf>) {
-        all.insert(self.file.clone());
+        if !self.file.as_os_str().is_empty() { all.insert(self.file.clone()); }
         for e in &self.edits {
             if let Change::Insert { origin: Origin::Other(s), .. } = &e.change {
                 s.files(all);

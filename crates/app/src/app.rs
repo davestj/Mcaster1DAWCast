@@ -59,6 +59,13 @@ pub struct App {
     pub fit: bool,
     /// The clip that is open in the wave editor.
     pub wave: Option<Wave>,
+    /// The notes that are open in the piano roll.
+    pub roll: Option<crate::roll::Roll>,
+    pub copied: Vec<dawcast_core::Note>,
+    pub hands: crate::hands::Hands,
+    /// No sound device for keys, in tests.
+    #[cfg(test)]
+    pub pretend_keys: bool,
     pub clipboard: Option<Piece>,
     pub spectrum: Spectrum,
     pub batch: Option<Batch>,
@@ -145,6 +152,9 @@ impl App {
         let rescue = if own { keep::left_behind() } else { None };
         let keeper = if own { Keeper::new().map_err(|e| eprintln!("{e:#}")).ok() } else { None };
         let file = options.files.iter().find(|f| f.extension().is_some_and(|e| e == "dawcast")).cloned();
+        let mut hands = crate::hands::Hands::default();
+        // Runs for tests leave other programs their keyboards.
+        if !test && !cfg!(test) { hands.keys.watch(&[]) }
         Self {
             until: 0,
             waiting: options.play.is_some(),
@@ -170,6 +180,11 @@ impl App {
             scroll: 0.0,
             fit: true,
             wave: None,
+            roll: None,
+            copied: Vec::new(),
+            hands,
+            #[cfg(test)]
+            pretend_keys: true,
             clipboard: None,
             spectrum: Spectrum::default(),
             batch: None,
@@ -239,7 +254,7 @@ impl App {
     /// What Play goes through: the selection, the clip in the wave editor, or everything.
     fn stretch(&self) -> (u64, u64) {
         let clip = self.wave.as_ref().and_then(|w| Some(wave::playable(w, self.clip(w.clip)?)));
-        clip.unwrap_or((0, self.project.length()))
+        clip.unwrap_or((0, self.project.finish()))
     }
 
     pub fn edit_chosen(&mut self) {
@@ -263,7 +278,7 @@ impl App {
     }
 
     pub fn seek(&mut self, to: u64, done: bool) {
-        if self.recorder.busy() {
+        if self.taking() {
             return;
         }
         let plays = self.player.is_some();
@@ -277,7 +292,7 @@ impl App {
     }
 
     pub fn toggle(&mut self) {
-        if self.player.is_some() || self.waiting || self.recorder.busy() {
+        if self.player.is_some() || self.waiting || self.taking() {
             self.stop();
         } else if self.project.length() > 0 {
             let (from, to) = self.stretch();
@@ -314,7 +329,7 @@ impl App {
 
     /// The beat that is counted before a recording, and how many there are.
     pub fn counting(&self) -> Option<(u32, u32)> {
-        self.player.as_ref()?.counting(&self.project.tempo)
+        self.player.as_ref()?.counting(&self.project)
     }
 
     /// Where something new is heard in full, if the tracks are playing.
@@ -332,16 +347,26 @@ impl App {
         self.player.as_ref()?.place_at(nanos)
     }
 
+    /// Sound or notes are being recorded.
+    pub fn taking(&self) -> bool {
+        self.recorder.busy() || self.hands.from.is_some()
+    }
+
+    pub fn play_when_ready(&mut self) {
+        self.waiting = true;
+    }
+
     pub fn start_player(&mut self) {
         self.board.hush();
+        self.free_plugin();
         self.began = self.place;
         let rack = self.rack.iter().filter(|(_, r)| r.status() == Status::Ready).map(|(i, r)| (*i, r.clone())).collect();
         let output = OutputSettings { device: self.recorder.settings.output.clone(), ..Default::default() };
-        let (to, end) = (self.stretch().1, self.heard().length());
+        let (to, end) = (self.stretch().1, self.heard().finish());
         // Started behind the selection, it goes on to the end.
         self.until = if self.place < to { to } else { end };
         let silent = self.options.play.is_some() || self.options.record.is_some();
-        match Player::start(&self.heard(), self.sounds.clone(), rack, self.place, &output, if silent { 0.0 } else { 1.0 }, self.beat(self.recorder.busy())) {
+        match Player::start(&self.heard(), self.sounds.clone(), rack, self.place, &output, if silent { 0.0 } else { 1.0 }, self.beat(self.taking()), self.keys_for_player()) {
             Ok(p) => (self.player, self.clipped) = (Some(p), false),
             Err(e) => self.complain(format!("It can't play: {e:#}")),
         }
@@ -350,6 +375,7 @@ impl App {
     pub fn stop(&mut self) {
         self.board.hush();
         self.end_take();
+        self.end_keys();
         self.place = self.playhead();
         self.gaps += self.player.as_ref().map_or(0, Player::gaps);
         self.player = None;
@@ -357,7 +383,7 @@ impl App {
     }
 
     pub fn undo(&mut self) {
-        if self.recorder.busy() {
+        if self.taking() {
             return;
         }
         self.keep_settings();
@@ -367,7 +393,7 @@ impl App {
     }
 
     pub fn redo(&mut self) {
-        if self.recorder.busy() {
+        if self.taking() {
             return;
         }
         if self.history.redo(&mut self.project) {
@@ -423,6 +449,8 @@ impl App {
         for f in files {
             if f.extension().is_some_and(|e| e == "dawcast") {
                 self.open(&f);
+            } else if dawcast_engine::is_midi(&f) {
+                self.add_midi(&f);
             } else if mc1::smith::files::Sort::Amps.fits(&f) {
                 self.add_capture(&f);
             } else {
@@ -441,7 +469,7 @@ impl App {
                 self.rack.clear();
                 (self.history, self.place, self.fit) = (History::default(), 0, true);
                 (self.saved, self.project, self.file) = (p.clone(), p, Some(file.to_owned()));
-                self.wave = None;
+                (self.wave, self.roll) = (None, None);
                 self.load_missing();
             }
             Err(e) => self.complain(format!("{e:#}")),
@@ -672,6 +700,7 @@ impl App {
 
     pub fn show_mixer(&mut self) {
         if self.wave.is_some() { self.close_wave() }
+        self.close_roll();
         self.mixer.open = !self.mixer.open;
     }
 
@@ -692,7 +721,10 @@ impl App {
                     self.loading -= 1;
                     self.complain(format!("{e:#}"));
                 }
-                News::Plugins(all) => self.plugins = Some(all.into_iter().filter(|f| !f.instrument).collect()),
+                News::Plugins(all) => {
+                    let (players, effects) = all.into_iter().partition(|f| f.instrument);
+                    (self.hands.installed, self.plugins) = (players, Some(effects));
+                }
                 News::Batch(made, bad) => {
                     self.exporting = None;
                     let made = if made == 1 { "1 file was made".into() } else { format!("{made} files were made") };
@@ -754,6 +786,7 @@ impl App {
         if ready && std::mem::take(&mut self.options.window) { self.rack.values().for_each(|r| r.show()) }
         self.run_recorder(ready);
         self.run_session();
+        self.run_hands();
         self.run_air();
         if self.waiting && ready {
             self.waiting = false;
@@ -762,7 +795,7 @@ impl App {
         if let Some(p) = &self.player {
             self.levels = p.levels();
             self.clipped |= self.levels.iter().any(|l| l.1 > 1.0);
-            let (problem, dead, ended) = (p.problem(), p.dead(), p.position() >= if self.wave.is_some() { self.until } else { self.project.length() } && !self.recorder.busy());
+            let (problem, dead, ended) = (p.problem(), p.dead(), p.position() >= if self.wave.is_some() { self.until } else { self.project.finish() } && !self.taking());
             if let Some(t) = problem {
                 self.complain(t);
             }
@@ -939,6 +972,7 @@ impl App {
             self.recorder.settings.mode = Mode::Guitar;
             self.recorder.arm();
         }
+        if std::mem::take(&mut self.options.notes) && let Some(c) = self.project.tracks.iter().flat_map(|t| &t.clips).find(|c| c.notes.is_some()).map(|c| c.id) { self.open_roll(c) }
         if std::mem::take(&mut self.options.basic) { self.recorder.settings.mode = Mode::Basic }
         if std::mem::take(&mut self.options.help) { self.help = Some(Help::default()) }
         if std::mem::take(&mut self.options.air) {
@@ -1037,7 +1071,7 @@ impl App {
                 if button(ui, "Open", true, "Open a project") && let Some(f) = rfd::FileDialog::new().set_directory(keep::projects()).add_filter("Mcaster1DAWCast project", &["dawcast"]).pick_file() {
                     self.open(&f);
                 }
-                if button(ui, "Add files", true, "Put sound files on new tracks") && let Some(f) = rfd::FileDialog::new().add_filter("Sound", &FILES).pick_files() {
+                if button(ui, "Add files", true, "Put sound or MIDI files on new tracks") && let Some(f) = rfd::FileDialog::new().add_filter("Sound and MIDI", &[&FILES[..], &["mid", "midi"]].concat()).pick_files() {
                     self.add_files(f);
                 }
             });
@@ -1070,7 +1104,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(brand::heading("Master", 18.0));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let text = if self.mixer.open && self.wave.is_none() { "Show tracks" } else { "Show mixer" };
+                let text = if self.mixer.open && self.wave.is_none() && self.roll.is_none() { "Show tracks" } else { "Show mixer" };
                 let b = egui::Button::new(brand::heading(text, 13.0).color(brand::WHITE)).fill(brand::CORP_BLUE).min_size(vec2(104.0, 28.0));
                 if ui.add(b).on_hover_text("Change between the tracks and the mixer, with effects and buses for every track (X)").clicked() { self.show_mixer() }
             });
@@ -1102,7 +1136,7 @@ impl App {
             }
         }
         if ui.add_sized([ui.available_width(), 30.0], egui::Button::new("Add a plugin")).on_hover_text("Choose one of our own effects, or any Audio Unit or VST3 on this computer").clicked() {
-            self.mixer.picking = Some(MASTER);
+            (self.mixer.picking, self.mixer.players) = (Some(MASTER), false);
         }
     }
 }
@@ -1158,7 +1192,7 @@ impl App {
             }
         });
         egui::CentralPanel::default().frame(egui::Frame::new().fill(brand::WHITE)).show(ui, |ui| {
-            if self.wave.is_some() { wave::show(self, ui) } else if self.mixer.open { mixer::show(self, ui) } else { timeline::show(self, ui) }
+            if self.wave.is_some() { wave::show(self, ui) } else if self.roll.is_some() { crate::roll::show(self, ui) } else if self.mixer.open { mixer::show(self, ui) } else { timeline::show(self, ui) }
         });
         help::show(self, &ctx);
         if self.about { self.show_about(&ctx) }

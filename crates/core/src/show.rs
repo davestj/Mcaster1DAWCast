@@ -44,7 +44,7 @@ pub struct Chapter {
 
 impl Track {
     pub fn new(id: u64, name: String) -> Self {
-        Self { id, name, gain: 0.0, pan: 0.0, mute: false, solo: false, clips: Vec::new(), inserts: Vec::new(), sends: Vec::new(), output: None, role: None, inputs: Vec::new() }
+        Self { id, name, gain: 0.0, pan: 0.0, mute: false, solo: false, clips: Vec::new(), inserts: Vec::new(), sends: Vec::new(), output: None, role: None, inputs: Vec::new(), instrument: None, player: None }
     }
 
     pub fn talks(&self) -> bool {

@@ -6,8 +6,8 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use anyhow::Result;
-use dawcast_audio::{OutputSettings, Playback};
-use dawcast_core::{Project, Tempo};
+use dawcast_audio::{Keyboards, OutputSettings, Playback};
+use dawcast_core::{Project, Stretch};
 
 use crate::resample::Resampler;
 use crate::{BLOCK, Desk, Meters, Rack, Sounds};
@@ -22,12 +22,13 @@ pub struct Beat {
 }
 
 /// A click at this place in the song, counted from its first beat; before that it is negative.
-fn click(tempo: &Tempo, rate: u32, place: i64) -> f32 {
-    let beat = tempo.beat(rate);
-    let n = (place as f64 / beat).floor();
-    let t = (place as f64 - n * beat) as f32 / rate as f32;
+fn click(s: &Stretch, rate: u32, place: i64) -> f32 {
+    let (beat, place) = (s.long, place as f64 - s.frame);
+    // A beat may begin a little before its frame.
+    let n = ((place + 0.5) / beat).floor();
+    let t = (place - n * beat).max(0.0) as f32 / rate as f32;
     if t > 0.05 { return 0.0 }
-    let high = (n as i64).rem_euclid(i64::from(tempo.beats.max(1))) == 0;
+    let high = (n as i64).rem_euclid(i64::from(s.tempo.beats.max(1))) == 0;
     let hertz = if high { 1_760.0 } else { 1_174.0 };
     (t * hertz * std::f32::consts::TAU).sin() * (-t * 110.0).exp() * (t * 2_000.0).min(1.0) * if high { 0.4 } else { 0.28 }
 }
@@ -52,21 +53,25 @@ pub struct Player {
 
 impl Player {
     /// All plugins in the rack have to be ready. `volume` is for the ear only: meters don't see it.
-    pub fn start(p: &Project, sounds: Sounds, rack: Rack, from: u64, settings: &OutputSettings, volume: f32, beat: Beat) -> Result<Self> {
-        let mut desk = Desk::new(p, &rack)?;
+    #[allow(clippy::too_many_arguments)]
+    pub fn start(p: &Project, sounds: Sounds, rack: Rack, from: u64, settings: &OutputSettings, volume: f32, beat: Beat, keys: Option<(u64, Keyboards)>) -> Result<Self> {
+        // Someone who plays along hears it at once.
+        let quick = keys.is_some();
+        let mut desk = Desk::new(p, &rack)?.with_keys(keys);
         let (late, meters) = (desk.late(), desk.meters());
-        let (output, mut feed) = Playback::open(volume, settings, false)?;
+        let (output, mut feed) = Playback::open(volume, settings, quick)?;
         let project = Arc::new(Mutex::new(Arc::new(p.clone())));
         let (stop, problem) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(None)));
         let (ours, halt, trouble) = (project.clone(), stop.clone(), problem.clone());
         let ahead = Arc::new(AtomicU64::new(from));
         let (rate, device, next) = (p.rate, output.rate, ahead.clone());
-        let count = (p.tempo.bar(rate) * f64::from(beat.count)).round() as u64;
+        let count = (p.tempo_at(from).bar(rate) * f64::from(beat.count)).round() as u64;
         let clicks = Arc::new(AtomicBool::new(beat.clicks));
         let on = clicks.clone();
         let thread = std::thread::Builder::new().name("mixing".into()).spawn(move || {
             let mut change = Resampler::new(rate, device, 2);
-            let room = BLOCK * (device.div_ceil(rate) as usize) + 2;
+            let most = if quick { feed.block.clamp(32, BLOCK) } else { BLOCK };
+            let room = most * (device.div_ceil(rate) as usize) + 2;
             // Counting comes before the place where it begins.
             let mut at = from as i64 - count as i64;
             while !halt.load(Relaxed) {
@@ -74,7 +79,7 @@ impl Player {
                     std::thread::sleep(Duration::from_millis(2));
                     continue;
                 }
-                let frames = if at < from as i64 { (from as i64 - at).min(BLOCK as i64) as usize } else { BLOCK };
+                let frames = if at < from as i64 { (from as i64 - at).min(most as i64) as usize } else { most };
                 next.store((at + frames as i64).max(from as i64) as u64, SeqCst);
                 let p = ours.lock().unwrap_or_else(PoisonError::into_inner).clone();
                 let mut block = vec![0.0; frames * 2];
@@ -83,11 +88,12 @@ impl Player {
                     trouble.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert(e.to_string());
                 }
                 // The sound comes out later than its place says, and so do the clicks.
-                let all = on.load(Relaxed);
+                let (all, times) = (on.load(Relaxed), p.times());
+                let begin = times.at(from as f64);
                 for (i, f) in block.as_chunks_mut::<2>().0.iter_mut().enumerate() {
                     let place = at + i as i64 - late as i64;
                     if all || place < from as i64 && count > 0 {
-                        let c = click(&p.tempo, rate, place);
+                        let c = click(if place < from as i64 { begin } else { times.at(place as f64) }, rate, place);
                         f.iter_mut().for_each(|f| *f += c);
                     }
                 }
@@ -115,9 +121,9 @@ impl Player {
     }
 
     /// The beat that is being counted before the start, from 1, and how many there are.
-    pub fn counting(&self, tempo: &Tempo) -> Option<(u32, u32)> {
+    pub fn counting(&self, p: &Project) -> Option<(u32, u32)> {
         let played = self.output.position()?.max(0.0) * f64::from(self.rate);
-        let beat = tempo.beat(self.rate);
+        let beat = p.tempo_at(self.from).beat(self.rate);
         let all = (self.count as f64 / beat).round() as u32;
         (played < self.count as f64).then(|| ((played / beat) as u32 + 1, all))
     }
@@ -178,7 +184,9 @@ mod tests {
 
     #[test]
     fn clicks_are_on_the_beat_with_an_accent_on_one() {
-        let t = Tempo { bpm: 90.0, beats: 3 };
+        let mut p = Project::default();
+        p.tempo = dawcast_core::Tempo { bpm: 90.0, beats: 3 };
+        let t = p.times().all()[0];
         let sound: Vec<f32> = (-96_000..192_000).map(|n| click(&t, 48_000, n)).collect();
         let loud = |n: i64| sound[(n + 96_000) as usize..][..480].iter().fold(0.0f32, |m, v| m.max(v.abs()));
         for beat in -3i64..6 {

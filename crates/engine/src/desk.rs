@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use anyhow::{Result, anyhow};
-use dawcast_core::{Control, Insert, Lane, MASTER, Meter, Moment, PluginFormat, Project, Track, gain};
+use dawcast_core::{Control, Insert, Lane, MASTER, Meter, Moment, PluginFormat, Project, Strike, Times, Track, gain};
 use dawcast_host::Remote;
 use mc1::Effect;
 
@@ -94,6 +94,10 @@ pub struct Desk {
     late: u64,
     /// The last sound of those who talk live, so effects that listen to them find it a little later.
     voices: HashMap<u64, Vec<f32>>,
+    /// Keys that are down, of tracks that a plugin plays.
+    held: HashMap<u64, [bool; 128]>,
+    /// A keyboard, and the track whose plugin it plays.
+    keys: Option<(u64, dawcast_audio::Keyboards)>,
     meters: Arc<Meters>,
     exact: bool,
 }
@@ -119,22 +123,29 @@ impl Desk {
             units.insert(i.id, Unit { works, dry: Delay::new(late) });
         }
         let late = |chain: &[Insert]| chain.iter().filter_map(|i| units.get(&i.id)).map(|u| u.dry.held.len()).sum::<usize>();
-        let tracks = p.tracks.iter().map(|t| late(&t.inserts)).max().unwrap_or(0);
+        let whole = |t: &Track| late(t.player.as_slice()) + late(&t.inserts);
+        let tracks = p.tracks.iter().map(whole).max().unwrap_or(0);
         let buses = p.buses.iter().map(|b| late(&b.inserts)).max().unwrap_or(0);
         let strip = |id, wait| (id, Strip { wait: Delay::new(wait), sides: [None; 2] });
-        let strips = p.tracks.iter().map(|t| strip(t.id, tracks - late(&t.inserts)))
+        let strips = p.tracks.iter().map(|t| strip(t.id, tracks - whole(t)))
             .chain(p.buses.iter().map(|b| strip(b.id, buses - late(&b.inserts))))
             .chain([strip(MASTER, 0)]).collect();
         let all = p.tracks.iter().map(|t| t.id).chain(p.buses.iter().map(|b| b.id)).chain(p.inserts().map(|i| i.id));
         let ours = p.inserts().filter(|i| i.format == PluginFormat::Mc1);
         let meters = Arc::new(Meters { all: all.map(|id| (id, Default::default())).collect(), seen: ours.map(|i| (i.id, Default::default())).collect() });
         let late = (tracks + buses + late(&p.master)) as u64;
-        Ok(Self { units, strips, direct: Delay::new(buses), sends: HashMap::new(), stages: [tracks as u64, (tracks + buses) as u64], late, voices: HashMap::new(), meters, exact: false })
+        Ok(Self { units, strips, direct: Delay::new(buses), sends: HashMap::new(), stages: [tracks as u64, (tracks + buses) as u64], late, voices: HashMap::new(), held: HashMap::new(), keys: None, meters, exact: false })
     }
 
     /// For a file: nothing in it depends on how fast the computer is.
     pub fn exact(mut self) -> Self {
         self.exact = true;
+        self
+    }
+
+    /// This keyboard plays along on a track that a plugin plays.
+    pub fn with_keys(mut self, keys: Option<(u64, dawcast_audio::Keyboards)>) -> Self {
+        self.keys = keys;
         self
     }
 
@@ -162,10 +173,10 @@ impl Desk {
             past.drain(..past.len().saturating_sub(most));
         }
         let time = from as f64 / f64::from(p.rate);
-        let beats = f64::from(p.tempo.beats.max(1));
-        let quarters = from as f64 / p.tempo.beat(p.rate);
-        let meter = Meter { beats: p.tempo.beats.max(1) as _, unit: 4 };
-        let at = Moment { playing: true, time, tempo: p.tempo.bpm, meter, quarters, bar: (quarters / beats).floor() * beats };
+        let times = p.times();
+        let tempo = times.at(from as f64).tempo;
+        let meter = Meter { beats: tempo.beats.max(1), unit: 4 };
+        let at = Moment { playing: true, time, tempo: tempo.bpm, meter, quarters: times.beat(from as f64), bar: times.bar(from as f64).1 };
         out.fill(0.0);
         let mut buses: HashMap<u64, Vec<f32>> = p.buses.iter().map(|b| (b.id, vec![0.0; out.len()])).collect();
         let mut problem = None;
@@ -174,7 +185,20 @@ impl Desk {
             block.fill(0.0);
             clips(p, t, sounds, from, &mut block);
             if let Some(now) = live.get(&t.id) { block.iter_mut().zip(now).for_each(|(o, s)| *o += s) }
-            self.chain(p, sounds, &t.inserts, from, from as i64, at, &mut block, &mut problem);
+            let mut first = from as i64;
+            if let Some(i) = t.instrument {
+                match &t.player {
+                    None => crate::synth::play(i, &t.sounding(&times, from as f64 - crate::synth::tail(i) * f64::from(p.rate), (from + block.len() as u64 / 2) as f64), from, p.rate, &mut block),
+                    Some(player) => {
+                        let keys = self.held.entry(t.id).or_insert([false; 128]);
+                        let mut strikes = strikes(t, &times, from, block.len() / 2, keys);
+                        if let Some((_, k)) = self.keys.as_ref().filter(|k| k.0 == t.id) { strikes.splice(0..0, crate::hands::strikes(&k.take())); }
+                        self.chain(p, sounds, std::slice::from_ref(player), from, first, at, &mut block, &mut problem, &strikes);
+                        first -= self.units.get(&player.id).map_or(0, |u| u.dry.held.len()) as i64;
+                    }
+                }
+            }
+            self.chain(p, sounds, &t.inserts, from, first, at, &mut block, &mut problem, &[]);
             let here = from as i64 - self.stages[0] as i64;
             self.fade(p, t.id, (p.heard(t), t.gain, t.pan), here, &mut block);
             for s in &t.sends {
@@ -191,18 +215,18 @@ impl Desk {
         self.direct.run(out);
         for b in &p.buses {
             let Some(mut sound) = buses.remove(&b.id) else { continue };
-            self.chain(p, sounds, &b.inserts, from, from as i64 - self.stages[0] as i64, at, &mut sound, &mut problem);
+            self.chain(p, sounds, &b.inserts, from, from as i64 - self.stages[0] as i64, at, &mut sound, &mut problem, &[]);
             self.fade(p, b.id, (!b.mute, b.gain, b.pan), from as i64 - self.stages[1] as i64, &mut sound);
             out.iter_mut().zip(&sound).for_each(|(o, s)| *o += s);
         }
-        self.chain(p, sounds, &p.master, from, from as i64 - self.stages[1] as i64, at, out, &mut problem);
+        self.chain(p, sounds, &p.master, from, from as i64 - self.stages[1] as i64, at, out, &mut problem, &[]);
         self.fade(p, MASTER, (true, p.master_gain, 0.0), from as i64 - self.late as i64, out);
         problem.map_or(Ok(()), |name| Err(anyhow!("{name} isn't working, so it is passed by")))
     }
 
     /// `from` is where the block begins, `here` the place in the song of the first frame that goes in.
     #[allow(clippy::too_many_arguments)]
-    fn chain(&mut self, p: &Project, sounds: &Sounds, chain: &[Insert], from: u64, mut here: i64, at: Moment, sound: &mut [f32], problem: &mut Option<String>) {
+    fn chain(&mut self, p: &Project, sounds: &Sounds, chain: &[Insert], from: u64, mut here: i64, at: Moment, sound: &mut [f32], problem: &mut Option<String>, notes: &[Strike]) {
         for i in chain {
             let Some(unit) = self.units.get_mut(&i.id) else {
                 if !i.bypass { problem.get_or_insert(i.name.clone()); }
@@ -267,7 +291,7 @@ impl Desk {
                     let to = moving().map(|(n, l)| (n, value(Some(l), here, 0, 0.0)));
                     let turns: Vec<_> = to.filter(|(n, v)| last.insert(*n, *v) != Some(*v)).collect();
                     r.turn(&turns);
-                    r.process(sound, at)
+                    r.play(sound, at, notes)
                 }
             };
             here -= unit.dry.held.len() as i64;
@@ -326,13 +350,48 @@ fn sweep(last: &mut Option<f32>, frames: usize, moves: bool, to: impl Fn(usize) 
     *last = Some(from);
 }
 
+/// Keys that go down and up in a block, for a plugin. What sounded already is struck when playing begins in the middle
+/// of it, and a note that was taken away while it sounded ends.
+fn strikes(t: &Track, times: &Times, from: u64, frames: usize, keys: &mut [bool; 128]) -> Vec<Strike> {
+    let (a, b) = (from as i64, from as i64 + frames as i64);
+    let notes: Vec<(i64, i64, u8, u8)> = t.sounding(times, from as f64 - 1.0, b as f64 + 1.0).iter().map(|s| {
+        let on = s.from.round() as i64;
+        (on, (s.to.round() as i64).max(on + 1), s.key & 127, s.velocity)
+    }).collect();
+    // For each place: first what ends, then what begins.
+    let mut all: Vec<(i64, bool, u8, u8)> = Vec::new();
+    for k in 0..128u8 {
+        let now = notes.iter().find(|n| n.2 == k && n.0 < a && n.1 > a);
+        match (keys[usize::from(k)], now) {
+            (true, None) => all.push((a, false, k, 0)),
+            (false, Some(n)) => all.push((a, true, k, n.3)),
+            _ => {}
+        }
+    }
+    for (on, off, key, velocity) in &notes {
+        if (a..b).contains(on) { all.push((*on, true, *key, *velocity)) }
+        // Not if the same key was struck again meanwhile.
+        if *off > a && *off < b && !notes.iter().any(|n| n.2 == *key && n.0 > *on && n.0 < *off) { all.push((*off, false, *key, 0)) }
+    }
+    all.sort_by_key(|s| (s.0, s.1));
+    let mut out = Vec::new();
+    for (at, down, key, velocity) in all {
+        let frame = (at - a) as u32;
+        let held = &mut keys[usize::from(key)];
+        if *held { out.push(Strike { frame, key, velocity: 0 }) }
+        if down { out.push(Strike { frame, key, velocity }) }
+        *held = down;
+    }
+    out
+}
+
 /// A track's own sound, before everything else.
 fn clips(p: &Project, t: &Track, sounds: &Sounds, from: u64, out: &mut [f32]) {
     let to = from + out.len() as u64 / 2;
     for c in &t.clips {
         let (begin, end) = (c.start.max(from), c.end().min(to));
         let Some(sound) = sounds.get(&c.source).filter(|_| begin < end) else { continue };
-        if let Some(round) = c.round(&p.tempo, p.rate) {
+        if let Some(round) = c.round(&p.tempo_at(c.start), p.rate) {
             // Each time is as near to its beat as a frame can be, so it never drifts.
             let (mut at, all) = (begin, sound.frames.len() as u64);
             while at < end {
@@ -360,5 +419,37 @@ fn clips(p: &Project, t: &Track, sounds: &Sounds, from: u64, out: &mut [f32]) {
             o[0] += f[0] * v;
             o[1] += f[1] * v;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dawcast_core::{Instrument, Note};
+
+    use super::*;
+
+    #[test]
+    fn plugins_get_every_key_down_and_up_once() {
+        let mut p = Project::default();
+        let t = p.add_instrument(Instrument::Lead);
+        let note = |at, length, key| Note { at, length, key, velocity: 90 };
+        // A key that is struck again while it sounds, one that fills the whole pattern, and a short one.
+        let id = p.add_notes(t, 0, 4, vec![note(0.0, 2.0, 60), note(1.0, 1.0, 60), note(0.0, 4.0, 40), note(2.5, 0.001, 70)]).unwrap();
+        p.clip_mut(id).unwrap().trim_end(192_000, u64::MAX);
+        let run = |p: &Project, from: u64, to: u64, step: usize, keys: &mut [bool; 128]| -> Vec<(u64, u8, bool)> {
+            (from..to).step_by(step).flat_map(|f| strikes(&p.tracks[0], &p.times(), f, step, keys).into_iter().map(move |s| (f + u64::from(s.frame), s.key, s.velocity > 0))).collect()
+        };
+        let mut keys = [false; 128];
+        let all = run(&p, 0, 200_000, 500, &mut keys);
+        let of = |k: u8| all.iter().filter(|s| s.1 == k).map(|s| (s.0, s.2)).collect::<Vec<_>>();
+        assert_eq!(of(60), [(0, true), (24_000, false), (24_000, true), (48_000, false), (96_000, true), (120_000, false), (120_000, true), (144_000, false)]);
+        assert_eq!(of(40), [(0, true), (96_000, false), (96_000, true), (192_000, false)]);
+        assert_eq!(of(70).len(), 4);
+        assert!(keys.iter().all(|k| !k));
+        // Begun in the middle; then the notes go away.
+        let held = run(&p, 30_000, 30_500, 500, &mut keys);
+        assert_eq!(held, [(30_000, 40, true), (30_000, 60, true)]);
+        if let Some(c) = p.clip_mut(id) { c.notes = Some(Vec::new()) }
+        assert_eq!(run(&p, 30_500, 31_000, 500, &mut keys), [(30_500, 40, false), (30_500, 60, false)]);
     }
 }

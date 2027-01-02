@@ -7,6 +7,9 @@ mod desk;
 mod edit;
 mod export;
 mod formats;
+mod hands;
+mod midi;
+mod synth;
 mod live;
 mod player;
 #[allow(dead_code)]
@@ -21,13 +24,15 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-pub use dawcast_audio::{Devices, Event, Heard, Input, InputFormat, InputSettings, OutputSettings, Part, Take, clock_nanos, watch_devices};
+pub use dawcast_audio::{Keyboards, Struck, hurry, Devices, Event, Heard, Input, InputFormat, InputSettings, OutputSettings, Part, Take, clock_nanos, watch_devices};
 use dawcast_core::{Insert, Project, Source};
 use dawcast_host::{Load, Remote};
 pub use batch::{Job, Steps, batch};
 pub use desk::{Desk, Meters};
 pub use edit::{prepare, room};
 pub use export::{Loudness, Made, check, export, measure};
+pub use midi::{MidiFile, MidiPart, is_midi, read_midi, song_to_midi, write_midi};
+pub use hands::{Hands, Voice};
 pub use formats::{Depth, Format, Target};
 pub use live::{Live, Plays};
 pub use player::{Beat, Player};
@@ -49,7 +54,7 @@ pub fn launch(insert: &Insert, offline: bool) -> Result<Arc<Remote>> {
         format: insert.format,
         id: insert.plugin.clone(),
         name: insert.name.clone(),
-        instrument: false,
+        instrument: insert.instrument,
         offline,
         rate: f64::from(dawcast_core::RATE),
         state: insert.settings(),

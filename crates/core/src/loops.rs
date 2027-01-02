@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Clips that follow the tempo and repeat, and sound at another pitch.
 
-use crate::{Change, Clip, Edit, Mark, Project, Source, Tempo, edit::close};
+use crate::{Change, Clip, Edit, Mark, Project, Source, Tempo, TempoChange, edit::close};
 
 /// Places of loops are kept to this part of a beat, so that changing the tempo back and forth moves nothing.
 const PARTS: f64 = 3_840.0;
@@ -45,6 +45,17 @@ impl Clip {
         self.offset = 0;
     }
 
+    /// Its sound in another tempo: frames of a beat as they were and are.
+    fn fit_to(&mut self, was: f64, long: f64) {
+        let Some(beats) = self.repeat.map(f64::from).filter(|_| self.notes.is_none()) else { return };
+        let frames = (beats * long).round().max(1.0) as u64;
+        // A sound that fitted by chance has no entry yet.
+        let plain = (beats * was).round() as u64;
+        let (length, before, cents) = self.source.fit().unwrap_or((plain, plain, 0));
+        self.source.set_fit(length, frames, cents, true);
+        self.scale_marks(frames as f64 / before.max(1) as f64);
+    }
+
     fn scale_marks(&mut self, by: f64) {
         let to = |v: u64| (v as f64 * by).round() as u64;
         self.marks.iter_mut().for_each(|m| *m = Mark { at: to(m.at), length: to(m.length), name: std::mem::take(&mut m.name) });
@@ -54,8 +65,9 @@ impl Clip {
 impl Project {
     /// Makes a clip a loop of so many beats, or an ordinary clip again. `all` are the frames of its sound as it is now.
     pub fn set_loop(&mut self, clip: u64, all: u64, beats: Option<u32>) -> bool {
-        let (tempo, rate) = (self.tempo, self.rate);
-        let Some(c) = self.clip_mut(clip) else { return false };
+        let rate = self.rate;
+        let Some(tempo) = self.clip_mut(clip).map(|c| c.start).map(|s| self.tempo_at(s)) else { return false };
+        let Some(c) = self.clip_mut(clip).filter(|c| c.notes.is_none()) else { return false };
         let cents = c.source.cents();
         let was = c.repeat;
         // Undone first, so that cutting counts in the sound itself.
@@ -82,31 +94,76 @@ impl Project {
 
     /// Moves the pitch of a clip by so many cents; its length stays.
     pub fn set_pitch(&mut self, clip: u64, all: u64, cents: i32) -> bool {
-        let Some(c) = self.clip_mut(clip) else { return false };
+        let Some(c) = self.clip_mut(clip).filter(|c| c.notes.is_none()) else { return false };
         let (length, frames, _) = c.source.fit().unwrap_or((all, all, 0));
         c.source.set_fit(length, frames, cents.clamp(-FAR, FAR), c.repeat.is_some());
         true
     }
 
-    /// Loops stay on their beats; everything else stays where it is.
+    /// Loops and notes stay on their beats; everything else stays where it is.
     pub fn set_tempo(&mut self, to: Tempo) {
-        let to = Tempo { bpm: if to.bpm.is_finite() { to.bpm.clamp(*Tempo::RANGE.start(), *Tempo::RANGE.end()) } else { 120.0 }, beats: to.beats.clamp(1, 32) };
-        let (old, new) = (self.tempo.beat(self.rate), to.beat(self.rate));
-        self.tempo = to;
+        self.set_tempos(to, self.tempos.clone());
+    }
+
+    pub fn set_tempos(&mut self, first: Tempo, mut changes: Vec<TempoChange>) {
+        let valid = |t: Tempo| Tempo { bpm: if t.bpm.is_finite() { t.bpm.clamp(*Tempo::RANGE.start(), *Tempo::RANGE.end()) } else { 120.0 }, beats: t.beats.clamp(1, 32) };
+        changes.retain(|c| c.bar > 0);
+        changes.sort_by_key(|c| c.bar);
+        changes.dedup_by_key(|c| c.bar);
+        changes.iter_mut().for_each(|c| c.tempo = valid(c.tempo));
+        let old = self.times();
+        (self.tempo, self.tempos) = (valid(first), changes);
+        let new = self.times();
         if old == new { return }
-        let rate = self.rate;
-        let place = |v: u64| ((v as f64 / old * PARTS).round() / PARTS * new).round() as u64;
+        let snap = |beats: f64| (beats * PARTS).round() / PARTS;
+        let place = |v: u64| new.frame(snap(old.beat(v as f64))).round() as u64;
         for c in self.tracks.iter_mut().flat_map(|t| &mut t.clips).filter(|c| c.repeat.is_some()) {
-            let end = place(c.end());
-            (c.start, c.offset, c.fade_in, c.fade_out) = (place(c.start), place(c.offset), place(c.fade_in), place(c.fade_out));
+            let (end, was) = (place(c.end()), old.at(c.start as f64).long);
+            c.start = place(c.start);
+            let long = new.at(c.start as f64).long;
+            let part = |v: u64| (snap(v as f64 / was) * long).round() as u64;
+            (c.offset, c.fade_in, c.fade_out) = (part(c.offset), part(c.fade_in), part(c.fade_out));
             c.length = end.saturating_sub(c.start).max(1);
             c.fit_fades();
-            let frames = c.round(&to, rate).unwrap_or_default().round().max(1.0) as u64;
-            // A sound that fitted by chance has no entry yet.
-            let (length, before, cents) = c.source.fit().unwrap_or(((f64::from(c.repeat.unwrap_or(1)) * old).round() as u64, (f64::from(c.repeat.unwrap_or(1)) * old).round() as u64, 0));
-            c.source.set_fit(length, frames, cents, true);
-            c.scale_marks(frames as f64 / before.max(1) as f64);
+            c.fit_to(was, long);
         }
+        self.cut_loops();
+    }
+
+    /// A loop has one tempo, so it is cut where that changes.
+    fn cut_loops(&mut self) {
+        let times = self.times();
+        for s in &times.all()[1..] {
+            let at = s.frame.round() as u64;
+            let inside: Vec<u64> = self.tracks.iter().flat_map(|t| &t.clips).filter(|c| c.repeat.is_some() && c.notes.is_none() && c.start < at && at < c.end()).map(|c| c.id).collect();
+            for id in inside {
+                let Some((start, end)) = self.clip_mut(id).map(|c| (c.start, c.end())) else { continue };
+                let (was, right) = (times.at(start as f64).long, self.next);
+                // Where the part behind it ends was counted in the new tempo already.
+                if !self.split(id, at) { continue }
+                let Some(c) = self.clip_mut(right) else { continue };
+                c.offset = (c.offset as f64 / was * s.long).round() as u64;
+                c.length = end - at;
+                c.fit_to(was, s.long);
+            }
+        }
+    }
+
+    /// Loops that were moved to a part with another tempo follow that.
+    pub fn settle_loops(&mut self) {
+        if self.tempos.is_empty() { return }
+        let times = self.times();
+        for c in self.tracks.iter_mut().flat_map(|t| &mut t.clips).filter(|c| c.notes.is_none()) {
+            let Some(beats) = c.repeat.map(f64::from) else { continue };
+            let long = times.at(c.start as f64).long;
+            let Some(was) = c.source.fit().map(|f| f.1 as f64 / beats).filter(|w| (w * beats - long * beats).abs() > 1.0) else { continue };
+            let part = |v: u64| (v as f64 / was * long).round() as u64;
+            (c.offset, c.fade_in, c.fade_out) = (part(c.offset), part(c.fade_in), part(c.fade_out));
+            c.length = (times.frame(times.beat(c.start as f64) + c.length as f64 / was).round() as u64).saturating_sub(c.start).max(1);
+            c.fit_fades();
+            c.fit_to(was, long);
+        }
+        self.cut_loops();
     }
 
     /// The same clip once more, right behind itself.
@@ -153,6 +210,25 @@ mod tests {
         p.set_tempo(Tempo { bpm: 100.0, beats: 4 });
         assert!(p.tracks[0].clips[0].source.edits.is_empty());
         p.set_tempo(Tempo::default());
+        assert_eq!(p, before);
+    }
+
+    #[test]
+    fn loops_are_cut_where_the_tempo_changes() {
+        let (mut p, clip) = song();
+        assert!(p.set_loop(clip, 230_400, Some(8)));
+        p.clip_mut(clip).unwrap().length = 480_000;
+        // Twenty beats; from the twelfth on half as fast.
+        p.set_tempos(Tempo::default(), vec![TempoChange { bar: 3, tempo: Tempo { bpm: 60.0, beats: 4 } }]);
+        let all: Vec<_> = p.tracks[0].clips.iter().map(|c| (c.start, c.length, c.offset, c.source.fit().unwrap().1)).collect();
+        assert_eq!(all, [(0, 288_000, 0, 192_000), (288_000, 384_000, 576_000, 384_000)]);
+        // Moved into the slower part, the first follows that.
+        p.clip_mut(clip).unwrap().start = 700_000;
+        p.settle_loops();
+        let c = p.clip_mut(clip).unwrap();
+        assert_eq!((c.start, c.length, c.source.fit().unwrap().1), (700_000, 576_000, 384_000));
+        let before = p.clone();
+        p.settle_loops();
         assert_eq!(p, before);
     }
 

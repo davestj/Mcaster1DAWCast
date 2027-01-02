@@ -9,11 +9,13 @@ mod batch;
 mod board;
 mod effects;
 mod guitar;
+mod hands;
 mod help;
 mod keep;
 mod mixer;
 mod podcast;
 mod record;
+mod roll;
 mod song;
 mod spectrum;
 #[cfg(test)]
@@ -52,6 +54,8 @@ pub struct Options {
     pub podcast: bool,
     /// Begins with a guitar session, plugged in.
     pub guitar: bool,
+    /// Start with the first notes open.
+    pub notes: bool,
     /// The icon in the tray also in a run for tests.
     pub tray: bool,
     /// Save a picture of the window and quit.
@@ -149,6 +153,7 @@ fn options() -> Result<Options> {
             "--pick" => o.pick = true,
             "--tray" => o.tray = true,
             "--podcast" => o.podcast = true,
+            "--notes" => o.notes = true,
             "--guitar" => o.guitar = true,
             "--safe" => o.safe = true,
             "--window" => o.window = true,
@@ -191,7 +196,7 @@ fn gather(o: &Options) -> Result<(Project, Sounds)> {
     if let Some(f) = o.files.iter().find(|f| project(f)) {
         p = Project::load(f)?;
     }
-    for f in o.files.iter().filter(|f| !project(f)) {
+    for f in o.files.iter().filter(|f| !project(f) && !dawcast_engine::is_midi(f)) {
         let f = std::path::absolute(f)?;
         let s = Arc::new(Sound::load(&f, p.rate)?);
         p.add_file(&f, s.frames.len() as u64, 0);
@@ -247,7 +252,7 @@ fn main() -> Result<()> {
         let mut l = made.loudness.map_or_else(String::new, |l| format!(", {:.1} LUFS", l.after));
         if made.down > 0.0 { l += &format!(", turned down {:.1} dB", made.down) }
         if made.cut > 0.0 && to.cuts() { l += &format!(", too loud: {:.1}% is cut off, by up to {:.1} dB", made.cut * 100.0, made.peak) }
-        println!("{}: {:.2} s{l}", out.display(), project.length() as f64 / f64::from(project.rate));
+        println!("{}: {:.2} s{l}", out.display(), project.finish() as f64 / f64::from(project.rate));
         return Ok(());
     }
     // The Dock wants a margin around the icon, other systems don't.

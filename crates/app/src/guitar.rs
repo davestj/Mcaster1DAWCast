@@ -175,17 +175,20 @@ impl App {
     pub fn beat(&self, records: bool) -> Beat {
         let s = &self.recorder.settings;
         let music = matches!(s.mode, Mode::Guitar | Mode::Pro);
-        Beat { count: if records && s.mode == Mode::Guitar { s.count_in.unwrap_or(1) } else { 0 }, clicks: s.metronome && music }
+        Beat { count: if records && (s.mode == Mode::Guitar || self.hands.from.is_some()) { s.count_in.unwrap_or(1) } else { 0 }, clicks: s.metronome && (music || self.hands.from.is_some()) }
     }
 
-    /// Loops come along, and what plays goes on at the same beat.
     fn set_tempo(&mut self, tempo: Tempo) {
-        let (at, old) = (self.playhead(), self.project.tempo.beat(self.project.rate));
-        let loops = self.project.tracks.iter().flat_map(|t| &t.clips).any(|c| c.repeat.is_some());
-        self.project.set_tempo(tempo);
-        if !loops { return self.changed() }
+        self.set_tempos(tempo, self.project.tempos.clone());
+    }
+
+    /// Loops and notes come along, and what plays goes on at the same beat.
+    pub fn set_tempos(&mut self, first: Tempo, changes: Vec<dawcast_core::TempoChange>) {
+        let beat = self.project.times().beat(self.playhead() as f64);
+        self.project.set_tempos(first, changes);
+        if !self.project.tracks.iter().flat_map(|t| &t.clips).any(|c| c.repeat.is_some()) { return self.changed() }
         self.after_history();
-        self.seek((at as f64 / old * self.project.tempo.beat(self.project.rate)).round() as u64, true);
+        self.seek(self.project.times().frame(beat).round() as u64, true);
     }
 
     /// The speed of the last taps.

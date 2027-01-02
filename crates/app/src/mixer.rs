@@ -28,6 +28,8 @@ pub struct Mixer {
     pub band: usize,
     /// The strip that is to get another plugin.
     pub picking: Option<u64>,
+    /// It is to get an instrument instead.
+    pub players: bool,
     search: String,
     /// Only plugins of this maker, for this purpose and in this format.
     maker: Option<String>,
@@ -118,9 +120,11 @@ impl App {
                 None => return self.mixer.picking = None,
             }
         };
-        let all = self.available();
+        let players = self.mixer.players;
+        let all = if players { self.hands.installed.clone() } else { self.available() };
+        let words = if players { "instruments" } else { "effects" };
         let (mut open, mut add) = (true, None);
-        egui::Window::new(format!("Add an effect to {place}")).id(egui::Id::unique("picker")).open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+        egui::Window::new(if players { format!("Choose an instrument for {place}") } else { format!("Add an effect to {place}") }).id(egui::Id::unique("picker")).open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
             ui.set_width(560.0);
             let m = &mut self.mixer;
             let r = ui.add(egui::TextEdit::singleline(&mut m.search).hint_text("Search by name, maker or type").desired_width(f32::INFINITY));
@@ -158,15 +162,18 @@ impl App {
                     if r.clicked() { add = Some((*f).clone()) }
                 }
             });
-            if fits.is_empty() && !self.searching() { ui.label("No effect fits all of these. Show all brings them back."); }
+            if fits.is_empty() && !self.searching() { ui.label("Nothing fits all of these. Show all brings them back."); }
             if self.searching() {
                 ui.horizontal(|ui| { ui.spinner(); ui.label("Looking for more on this computer"); });
             } else {
-                ui.label(egui::RichText::new(if fits.len() == all.len() { format!("{} effects", all.len()) } else { format!("{} of {} effects", fits.len(), all.len()) }).color(brand::MUTED));
+                ui.label(egui::RichText::new(if fits.len() == all.len() { format!("{} {words}", all.len()) } else { format!("{} of {} {words}", fits.len(), all.len()) }).color(brand::MUTED));
             }
         });
         if !open { self.mixer.picking = None }
-        if let Some(f) = add {
+        if let Some(f) = add.as_ref().filter(|_| players) {
+            self.mixer.picking = None;
+            self.choose_player(strip, Some(f));
+        } else if let Some(f) = add {
             self.add_plugin(strip, &f);
         }
     }
@@ -293,7 +300,7 @@ fn strip(app: &mut App, ui: &mut Ui, n: usize, height: f32, begins: &mut bool, c
             ask = chain(app, ui, &inserts);
             let r = ui.add_sized([ui.available_width(), 24.0], egui::Button::new("Add effect")).on_hover_text("An equalizer, a compressor, or any installed plugin");
             brand::name(ui, &r, &format!("Add effect to {name}"));
-            if r.clicked() { app.mixer.picking = Some(id) }
+            if r.clicked() { (app.mixer.picking, app.mixer.players) = (Some(id), false) }
             if bus.is_some() || app.project.buses.is_empty() {
                 return;
             }

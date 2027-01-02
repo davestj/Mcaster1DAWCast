@@ -1280,3 +1280,105 @@ fn a_clip_becomes_a_loop_and_follows_the_tempo() {
     h.run_steps(2);
     assert!(h.state().wave.is_none(), "its wave is made anew with every tempo");
 }
+
+/// Notes with the hands: drawn, moved, made longer, louder, copied and taken away.
+#[test]
+fn notes_are_written_in_the_piano_roll() {
+    let mut h = window();
+    h.state_mut().recorder.settings.mode = crate::keep::Mode::Pro;
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::ComboBox, "Add an instrument").click();
+    h.run_steps(3);
+    click_on(&mut h, "Bass");
+    h.run_steps(3);
+    assert_eq!(h.state().project.tracks[2].name, "Bass");
+    for size in [vec2(1040.0, 560.0) / crate::brand::SCALE, SCREEN] {
+        h.set_size(size);
+        h.run_steps(3);
+        apart(&h, size, false);
+    }
+    let notes = |h: &Harness<'_, App>| clip(h, 2).notes.unwrap();
+    let at = |h: &Harness<'_, App>, beat: f64, key: u8| { let (g, wide, top) = h.state().roll.as_ref().unwrap().drawn.unwrap(); pos2(g.left() + beat as f32 * wide, g.top() + (top - f32::from(key) - 0.5) * 15.0) };
+    h.run_steps(40);
+    for (beat, key) in [(0.1, 60), (1.1, 62)] {
+        let p = at(&h, beat, key);
+        click(&mut h, p);
+        click(&mut h, p);
+        h.run_steps(40);
+    }
+    let of = |h: &Harness<'_, App>| notes(h).iter().map(|n| (n.at, n.length, n.key)).collect::<Vec<_>>();
+    assert_eq!(of(&h), [(0.0, 0.25, 60), (1.0, 0.25, 62)]);
+    let (a, b) = (at(&h, 1.1, 62), at(&h, 2.13, 65));
+    drag(&mut h, a, b);
+    assert_eq!(of(&h)[1], (2.0, 0.25, 65));
+    let (a, b) = (at(&h, 2.24, 65), at(&h, 2.99, 65));
+    drag(&mut h, a, b);
+    assert_eq!(of(&h)[1], (2.0, 1.0, 65));
+    h.state_mut().undo();
+    assert_eq!(of(&h)[1], (2.0, 0.25, 65), "a drag is one step");
+    // The loudness of the first.
+    let (g, _, _) = h.state().roll.as_ref().unwrap().drawn.unwrap();
+    let foot = pos2(g.left() + 2.0, g.bottom() + 20.0);
+    drag(&mut h, foot, foot + vec2(0.0, 30.0));
+    assert!(notes(&h)[0].velocity < 50);
+    press(&mut h, Modifiers::COMMAND, Key::A);
+    press(&mut h, Modifiers::NONE, Key::ArrowUp);
+    assert_eq!(of(&h).iter().map(|n| n.2).collect::<Vec<_>>(), [61, 66]);
+    h.event(Event::Copy);
+    h.run_steps(2);
+    press(&mut h, Modifiers::NONE, Key::Delete);
+    assert!(notes(&h).is_empty());
+    h.event(Event::Paste("2 notes".into()));
+    h.run_steps(2);
+    assert_eq!(notes(&h).len(), 2);
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    assert!(h.state().roll.is_none());
+    h.get_by_label("Clip Bass");
+}
+
+#[test]
+fn a_keyboard_is_recorded_into_the_notes() {
+    use dawcast_engine::Struck;
+    let mut h = window();
+    h.state_mut().add_instrument(dawcast_core::Instrument::Lead);
+    h.run_steps(2);
+    let key = |key, velocity, at| (Struck { at: 0, key, velocity, track: None }, Some(at));
+    // A little early, held over the end, and one from the counting.
+    h.state_mut().write_keys(0, 72_000.0, &[key(70, 90, -40_000), key(70, 0, -30_000), key(60, 90, -900), key(60, 0, 12_000), key(64, 80, 48_000)]);
+    let c = clip(&h, 2);
+    let notes: Vec<_> = c.notes.unwrap().iter().map(|n| (n.key, n.at, n.length)).collect();
+    assert_eq!(notes, [(60, 0.0, 0.5), (64, 2.0, 1.0)]);
+    assert_eq!(h.state().roll.as_ref().unwrap().chosen, [0, 1]);
+    // From the wire to the roll, without a player: nothing has a place yet, so nothing is written.
+    h.state_mut().hands.from = Some(0);
+    h.state().hands.keys.start_take();
+    h.state().hands.keys.message(&[0x90, 60, 100]);
+    assert!(h.state().taking());
+    h.state_mut().stop();
+    assert!(!h.state().taking());
+}
+
+#[test]
+fn the_tempo_changes_within_a_song() {
+    let mut h = window();
+    h.state_mut().recorder.settings.mode = crate::keep::Mode::Pro;
+    h.state_mut().recorder.settings.bars = true;
+    h.state_mut().add_instrument(dawcast_core::Instrument::Organ);
+    h.state_mut().close_roll();
+    let id = clip(&h, 2).id;
+    h.state_mut().project.clip_mut(id).unwrap().length = 480_000;
+    h.state_mut().seek(200_000, true);
+    h.run_steps(2);
+    click_on(&mut h, "Change tempo here");
+    assert_eq!(h.state().project.tempos[0].bar, 2);
+    apart(&h, SCREEN, false);
+    let p = h.get_by_role_and_label(Role::SpinButton, "Tempo 2").rect().center();
+    drag(&mut h, p, p - vec2(60.0, 0.0));
+    let t = h.state().project.tempos[0].tempo;
+    assert!(t.bpm < 100.0);
+    // Twenty beats, of which eight are in the first tempo.
+    let want = 192_000.0 + 12.0 * t.beat(48_000);
+    assert!((clip(&h, 2).length as f64 - want).abs() < 2.0);
+    click_on(&mut h, "Remove tempo 2");
+    assert!(h.state().project.tempos.is_empty() && clip(&h, 2).length.abs_diff(480_000) < 3);
+}

@@ -98,14 +98,15 @@ impl Recorder {
 
 impl App {
     pub fn recording_from(&self) -> Option<u64> {
-        self.recorder.from()
+        self.recorder.from().or(self.hands.from)
     }
 
     /// Starts a recording at the playhead, or ends it.
     pub fn record(&mut self) {
-        if self.recorder.busy() {
+        if self.taking() {
             return self.stop();
         }
+        if self.roll.is_some() { return self.record_keys() }
         if self.recorder.settings.mode == Mode::Podcaster && self.project.tracks.iter().any(|t| t.talks()) && !self.project.tracks.iter().any(|t| t.talks() && !t.inputs.is_empty()) {
             return self.complain("Nobody has a microphone yet. Choose one beside a name on the right.");
         }

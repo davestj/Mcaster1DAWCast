@@ -5,7 +5,9 @@ mod automation;
 mod edit;
 mod host;
 mod loops;
+mod notes;
 mod show;
+mod times;
 
 use std::path::{Path, PathBuf};
 
@@ -15,7 +17,9 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 pub use automation::*;
 pub use edit::*;
 pub use host::*;
+pub use notes::*;
 pub use show::*;
+pub use times::*;
 use serde::{Deserialize, Serialize};
 
 /// Rate of every project for now. All positions are frames at this rate, so edits are exact.
@@ -43,6 +47,9 @@ pub struct Clip {
     /// The beats of a loop: it follows the tempo and is heard again and again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repeat: Option<u32>,
+    /// A pattern of notes, for a clip without a file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<Vec<Note>>,
 }
 
 /// A clip can't be made shorter than this.
@@ -115,6 +122,11 @@ pub struct Track {
     /// Inputs of the device that are recorded on it, counted from 0.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<usize>,
+    /// What plays the notes of a track for notes, unless a plugin does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instrument: Option<Instrument>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub player: Option<Insert>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -164,6 +176,9 @@ pub struct Insert {
     /// The track it listens to, if it can, or the bus with all tracks that go to it, such as the voice that makes music step back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<u64>,
+    /// It makes sound from notes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub instrument: bool,
     /// All its settings, in base 64; empty for the ones it starts with. Of our own effects, a list of values.
     pub state: String,
 }
@@ -246,11 +261,14 @@ pub struct Project {
     pub pads: Vec<Pad>,
     #[serde(default, skip_serializing_if = "Tempo::is_usual")]
     pub tempo: Tempo,
+    /// Where the tempo is another one from, in the order of time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tempos: Vec<TempoChange>,
 }
 
 impl Default for Project {
     fn default() -> Self {
-        Self { version: 1, rate: RATE, next: 1, tracks: Vec::new(), buses: Vec::new(), master_gain: 0.0, master: Vec::new(), automation: Vec::new(), tags: Tags::default(), chapters: Vec::new(), notes: String::new(), pads: Vec::new(), tempo: Tempo::default() }
+        Self { version: 1, rate: RATE, next: 1, tracks: Vec::new(), buses: Vec::new(), master_gain: 0.0, master: Vec::new(), automation: Vec::new(), tags: Tags::default(), chapters: Vec::new(), notes: String::new(), pads: Vec::new(), tempo: Tempo::default(), tempos: Vec::new() }
     }
 }
 
@@ -276,13 +294,13 @@ impl Project {
     }
 
     fn new_clip(&mut self, file: &Path, length: u64, start: u64) -> Clip {
-        Clip { id: self.id(), source: file.into(), offset: 0, length, start, fade_in: 0, fade_out: 0, marks: Vec::new(), repeat: None }
+        Clip { id: self.id(), source: file.into(), offset: 0, length, start, fade_in: 0, fade_out: 0, marks: Vec::new(), repeat: None, notes: None }
     }
 
     /// At the end of the chain of a strip. `None` if there is no such strip.
     pub fn add_plugin(&mut self, strip: u64, format: PluginFormat, plugin: &str, name: &str) -> Option<u64> {
         let id = self.id();
-        self.chain_mut(strip)?.push(Insert { id, format, plugin: plugin.into(), name: name.into(), bypass: false, key: None, state: String::new() });
+        self.chain_mut(strip)?.push(Insert { id, format, plugin: plugin.into(), name: name.into(), bypass: false, key: None, instrument: false, state: String::new() });
         Some(id)
     }
 
@@ -302,14 +320,15 @@ impl Project {
 
     /// Every plugin, wherever it is.
     pub fn inserts(&self) -> impl Iterator<Item = &Insert> {
-        self.tracks.iter().flat_map(|t| &t.inserts).chain(self.buses.iter().flat_map(|b| &b.inserts)).chain(&self.master)
+        self.tracks.iter().flat_map(|t| t.player.iter().chain(&t.inserts)).chain(self.buses.iter().flat_map(|b| &b.inserts)).chain(&self.master)
     }
 
     pub fn inserts_mut(&mut self) -> impl Iterator<Item = &mut Insert> {
-        self.tracks.iter_mut().flat_map(|t| &mut t.inserts).chain(self.buses.iter_mut().flat_map(|b| &mut b.inserts)).chain(&mut self.master)
+        self.tracks.iter_mut().flat_map(|t| t.player.iter_mut().chain(&mut t.inserts)).chain(self.buses.iter_mut().flat_map(|b| &mut b.inserts)).chain(&mut self.master)
     }
 
     pub fn remove_plugin(&mut self, id: u64) {
+        self.tracks.iter_mut().for_each(|t| { t.player.take_if(|i| i.id == id); });
         self.tracks.iter_mut().map(|t| &mut t.inserts).chain(self.buses.iter_mut().map(|b| &mut b.inserts)).chain([&mut self.master]).for_each(|c| c.retain(|i| i.id != id));
         self.tidy();
     }
@@ -353,7 +372,7 @@ impl Project {
             let Some(i) = t.clips.iter().position(|c| c.id == clip && c.start < at && at < c.end()) else { continue };
             let left = &mut t.clips[i];
             let cut = at - left.start;
-            let right = Clip { id, offset: left.offset + cut, length: left.length - cut, start: at, source: left.source.clone(), fade_in: 0, fade_out: left.fade_out, marks: left.marks.clone(), repeat: left.repeat };
+            let right = Clip { id, offset: left.offset + cut, length: left.length - cut, start: at, source: left.source.clone(), fade_in: 0, fade_out: left.fade_out, marks: left.marks.clone(), repeat: left.repeat, notes: left.notes.clone() };
             left.length = cut;
             left.fade_out = 0;
             left.fit_fades();
@@ -370,7 +389,7 @@ impl Project {
         for t in &mut self.tracks {
             t.clips.retain(|c| c.id != clip);
         }
-        self.tracks.retain(|t| !t.clips.is_empty() || t.role.is_some());
+        self.tracks.retain(|t| !t.clips.is_empty() || t.role.is_some() || t.instrument.is_some());
         self.tidy();
     }
 
@@ -389,8 +408,8 @@ impl Project {
         // Those before 2.0.12 would lose chapters and empty tracks.
         let show = !self.chapters.is_empty() || !self.notes.is_empty() || self.tracks.iter().any(|t| t.role.is_some());
         let board = !self.pads.is_empty() || self.tracks.iter().any(|t| t.role == Some(Role::Sounds));
-        // Those before 2.0.20 know neither loops nor stretched sound, and those before 2.0.19 no guitars.
-        let looped = self.tracks.iter().any(|t| t.role.is_some_and(Role::strings) || t.clips.iter().any(|c| c.repeat.is_some() || matches!(c.source.edits.last(), Some(Edit { change: Change::Fit { .. }, .. }))));
+        // Those before 2.0.20 know neither loops, notes nor stretched sound, and those before 2.0.19 no guitars.
+        let looped = !self.tempos.is_empty() || self.tracks.iter().any(|t| t.instrument.is_some() || t.role.is_some_and(Role::strings) || t.clips.iter().any(|c| c.repeat.is_some() || matches!(c.source.edits.last(), Some(Edit { change: Change::Fit { .. }, .. }))));
         let p = Self { version: if looped { 7 } else if board { 6 } else if show { 5 } else if !self.automation.is_empty() { 4 } else if mixed { 3 } else if edited { 2 } else { 1 }, ..self.clone() };
         std::fs::write(&part, serde_json::to_vec_pretty(&p)?).with_context(|| format!("{} can't be written", file.display()))?;
         std::fs::rename(&part, file)?;
@@ -462,7 +481,7 @@ mod tests {
 
     #[test]
     fn trimming_keeps_the_sound_in_place() {
-        let mut c = Clip { id: 1, source: Path::new("a").into(), offset: 100, length: 5_000, start: 1_000, fade_in: 0, fade_out: 0, marks: Vec::new(), repeat: None };
+        let mut c = Clip { id: 1, source: Path::new("a").into(), offset: 100, length: 5_000, start: 1_000, fade_in: 0, fade_out: 0, marks: Vec::new(), repeat: None, notes: None };
         c.trim_start(2_000);
         assert_eq!((c.start, c.offset, c.length), (2_000, 1_100, 4_000));
         c.trim_start(0);
@@ -480,7 +499,7 @@ mod tests {
 
     #[test]
     fn crossing_fades_stay_equally_loud() {
-        let clip = |fade_in, fade_out| Clip { id: 1, source: Path::new("a").into(), offset: 0, length: 1_000, start: 0, fade_in, fade_out, marks: Vec::new(), repeat: None };
+        let clip = |fade_in, fade_out| Clip { id: 1, source: Path::new("a").into(), offset: 0, length: 1_000, start: 0, fade_in, fade_out, marks: Vec::new(), repeat: None, notes: None };
         let (a, b) = (clip(0, 1_000), clip(1_000, 0));
         for at in [0, 100, 500, 999] {
             let power = a.volume(at).powi(2) + b.volume(at).powi(2);

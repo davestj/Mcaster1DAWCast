@@ -220,8 +220,8 @@ effects are VST3 and AU, as it stands on the same base, and runs inside the prog
 5. **3D scene:** amps, pedals, microphones and rooms that look real and are turned, dragged and plugged in by hand.
 6. **More tone:** captures of Neural Amp Modeler, cabinet files of the user, more amps, presets by style.
 
-Done on 2027-01-02, 2.0.19 and 2.0.20, except for ASIO on Windows, and not yet played with a real guitar. Loops are in 2.0.20; MIDI comes next, then
-tempo changes within a song, then publishing.
+Done on 2027-01-02, 2.0.19 and 2.0.20, except for ASIO on Windows, and not yet played with a real guitar. Loops are in 2.0.20; notes, MIDI
+and tempo changes within a song in 2.0.21 (no pitch bend yet). Publishing comes next, then ASIO.
 
 Goals: under 10 ms from string to ear, with ASIO on Windows; names of our own for amps, pedals and studios, never a maker's; the sound is
 judged by Dave in a blind comparison.
