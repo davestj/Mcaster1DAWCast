@@ -79,6 +79,8 @@ pub struct Settings {
     /// The guitar is heard through its amp while it is played.
     pub hear_guitar: bool,
     pub metronome: bool,
+    /// The timeline shows bars and beats, and clips are caught by them.
+    pub bars: bool,
     /// Bars that are counted before a guitar is recorded; 1 if never chosen.
     pub count_in: Option<u32>,
     /// Frames that the output takes at a time while a guitar is heard.
@@ -208,7 +210,7 @@ mod tests {
 
     #[test]
     fn settings_come_back_as_toml() {
-        let s = Settings { input: Some("Mic \"one\"".into()), channels: vec![0, 3], output: None, mode: Mode::Podcaster, no_updates: true, no_air_record: true, hear_guitar: true, metronome: true, count_in: Some(2), guitar_buffer: Some(64), pads: vec![Pad { name: "Ding".into(), file: "/a/ding.wav".into() }] };
+        let s = Settings { input: Some("Mic \"one\"".into()), channels: vec![0, 3], output: None, mode: Mode::Podcaster, no_updates: true, no_air_record: true, hear_guitar: true, metronome: true, bars: true, count_in: Some(2), guitar_buffer: Some(64), pads: vec![Pad { name: "Ding".into(), file: "/a/ding.wav".into() }] };
         s.save().unwrap();
         assert!(std::fs::read_to_string(base().join("Settings/settings.toml")).unwrap().contains("channels"));
         assert_eq!(Settings::load(), s);

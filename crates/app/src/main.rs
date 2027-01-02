@@ -14,6 +14,7 @@ mod keep;
 mod mixer;
 mod podcast;
 mod record;
+mod song;
 mod spectrum;
 #[cfg(test)]
 mod tests;

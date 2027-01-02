@@ -84,6 +84,7 @@ fn apply(frames: &mut Frames, e: &Edit, piece: Frames) {
     match e.change {
         Change::Delete => { frames.drain(from..to); }
         Change::Insert { .. } => { frames.splice(from..from, piece); }
+        Change::Fit { frames: to, cents, round } => *frames = crate::stretch::fit(frames, to as usize, cents, round, dawcast_core::RATE),
         Change::Silence => range.fill([0.0; 2]),
         Change::Gain(g) => {
             let by = 10f32.powf(g as f32 / 20_000.0);

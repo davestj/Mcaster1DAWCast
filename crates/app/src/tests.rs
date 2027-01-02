@@ -1237,3 +1237,46 @@ fn a_captured_amp_is_played_when_it_is_dropped() {
         assert_eq!(amp(&h), want);
     }
 }
+
+/// From a clip to a loop that follows the tempo, with the hands.
+#[test]
+fn a_clip_becomes_a_loop_and_follows_the_tempo() {
+    let mut h = window();
+    h.state_mut().recorder.settings.mode = crate::keep::Mode::Pro;
+    h.run_steps(2);
+    click_on(&mut h, "Bars and beats");
+    let c = place(&h, "Clip one.wav").center();
+    click(&mut h, c);
+    for size in [vec2(1040.0, 560.0) / crate::brand::SCALE, SCREEN] {
+        h.set_size(size);
+        h.run_steps(3);
+        apart(&h, size, false);
+    }
+    // Ten seconds at 120: 16 beats are nearest.
+    click_on(&mut h, "Loop");
+    h.run_steps(3);
+    assert_eq!((clip(&h, 0).repeat, clip(&h, 0).length), (Some(16), 384_000));
+    let source = clip(&h, 0).source;
+    assert_eq!(h.state().sounds.get(&source).unwrap().frames.len(), 384_000, "its sound was made");
+    // The end is dragged beyond the sound and caught by a bar.
+    h.state_mut().project.tracks.truncate(1);
+    let end = place(&h, "End of one.wav").center();
+    let (zoom, bar) = (h.state().zoom, 2.0);
+    drag(&mut h, end, end + vec2(zoom * bar * 1.01, 0.0));
+    assert_eq!(clip(&h, 0).length, 480_000);
+    h.state_mut().undo();
+    assert_eq!(clip(&h, 0).length, 384_000);
+    press(&mut h, Modifiers::NONE, Key::D);
+    h.run_steps(2);
+    assert_eq!(h.state().project.tracks[0].clips[1].start, 384_000);
+    let tempo = h.get_by_role_and_label(Role::SpinButton, "Tempo").rect().center();
+    drag(&mut h, tempo, tempo + vec2(40.0, 0.0));
+    let t = h.state().project.tempo;
+    assert!(t.bpm > 125.0, "{}", t.bpm);
+    let c = h.state().project.tracks[0].clips[1].clone();
+    assert!((c.start as f64 - 16.0 * t.beat(48_000)).abs() < 1.0);
+    assert!(h.state().sounds.contains_key(&c.source));
+    press(&mut h, Modifiers::NONE, Key::E);
+    h.run_steps(2);
+    assert!(h.state().wave.is_none(), "its wave is made anew with every tempo");
+}

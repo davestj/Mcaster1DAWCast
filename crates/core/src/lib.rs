@@ -4,6 +4,7 @@
 mod automation;
 mod edit;
 mod host;
+mod loops;
 mod show;
 
 use std::path::{Path, PathBuf};
@@ -39,6 +40,9 @@ pub struct Clip {
     /// Places in the sound, which move along when it is edited.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<Mark>,
+    /// The beats of a loop: it follows the tempo and is heard again and again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<u32>,
 }
 
 /// A clip can't be made shorter than this.
@@ -272,7 +276,7 @@ impl Project {
     }
 
     fn new_clip(&mut self, file: &Path, length: u64, start: u64) -> Clip {
-        Clip { id: self.id(), source: file.into(), offset: 0, length, start, fade_in: 0, fade_out: 0, marks: Vec::new() }
+        Clip { id: self.id(), source: file.into(), offset: 0, length, start, fade_in: 0, fade_out: 0, marks: Vec::new(), repeat: None }
     }
 
     /// At the end of the chain of a strip. `None` if there is no such strip.
@@ -349,7 +353,7 @@ impl Project {
             let Some(i) = t.clips.iter().position(|c| c.id == clip && c.start < at && at < c.end()) else { continue };
             let left = &mut t.clips[i];
             let cut = at - left.start;
-            let right = Clip { id, offset: left.offset + cut, length: left.length - cut, start: at, source: left.source.clone(), fade_in: 0, fade_out: left.fade_out, marks: left.marks.clone() };
+            let right = Clip { id, offset: left.offset + cut, length: left.length - cut, start: at, source: left.source.clone(), fade_in: 0, fade_out: left.fade_out, marks: left.marks.clone(), repeat: left.repeat };
             left.length = cut;
             left.fade_out = 0;
             left.fit_fades();
@@ -385,7 +389,9 @@ impl Project {
         // Those before 2.0.12 would lose chapters and empty tracks.
         let show = !self.chapters.is_empty() || !self.notes.is_empty() || self.tracks.iter().any(|t| t.role.is_some());
         let board = !self.pads.is_empty() || self.tracks.iter().any(|t| t.role == Some(Role::Sounds));
-        let p = Self { version: if board { 6 } else if show { 5 } else if !self.automation.is_empty() { 4 } else if mixed { 3 } else if edited { 2 } else { 1 }, ..self.clone() };
+        // Those before 2.0.20 know neither loops nor stretched sound, and those before 2.0.19 no guitars.
+        let looped = self.tracks.iter().any(|t| t.role.is_some_and(Role::strings) || t.clips.iter().any(|c| c.repeat.is_some() || matches!(c.source.edits.last(), Some(Edit { change: Change::Fit { .. }, .. }))));
+        let p = Self { version: if looped { 7 } else if board { 6 } else if show { 5 } else if !self.automation.is_empty() { 4 } else if mixed { 3 } else if edited { 2 } else { 1 }, ..self.clone() };
         std::fs::write(&part, serde_json::to_vec_pretty(&p)?).with_context(|| format!("{} can't be written", file.display()))?;
         std::fs::rename(&part, file)?;
         Ok(())
@@ -394,7 +400,7 @@ impl Project {
     pub fn load(file: &Path) -> Result<Self> {
         let text = std::fs::read(file).with_context(|| format!("{} can't be read", file.display()))?;
         let mut p: Self = serde_json::from_slice(&text).context("this isn't a project of Mcaster1DAWCast 2")?;
-        ensure!((1..=6).contains(&p.version) && p.rate == RATE, "this project needs a newer version");
+        ensure!((1..=7).contains(&p.version) && p.rate == RATE, "this project needs a newer version");
         p.version = 1;
         Ok(p)
     }
@@ -456,7 +462,7 @@ mod tests {
 
     #[test]
     fn trimming_keeps_the_sound_in_place() {
-        let mut c = Clip { id: 1, source: Path::new("a").into(), offset: 100, length: 5_000, start: 1_000, fade_in: 0, fade_out: 0, marks: Vec::new() };
+        let mut c = Clip { id: 1, source: Path::new("a").into(), offset: 100, length: 5_000, start: 1_000, fade_in: 0, fade_out: 0, marks: Vec::new(), repeat: None };
         c.trim_start(2_000);
         assert_eq!((c.start, c.offset, c.length), (2_000, 1_100, 4_000));
         c.trim_start(0);
@@ -474,7 +480,7 @@ mod tests {
 
     #[test]
     fn crossing_fades_stay_equally_loud() {
-        let clip = |fade_in, fade_out| Clip { id: 1, source: Path::new("a").into(), offset: 0, length: 1_000, start: 0, fade_in, fade_out, marks: Vec::new() };
+        let clip = |fade_in, fade_out| Clip { id: 1, source: Path::new("a").into(), offset: 0, length: 1_000, start: 0, fade_in, fade_out, marks: Vec::new(), repeat: None };
         let (a, b) = (clip(0, 1_000), clip(1_000, 0));
         for at in [0, 100, 500, 999] {
             let power = a.volume(at).powi(2) + b.volume(at).powi(2);

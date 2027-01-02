@@ -3,7 +3,7 @@
 Digital audio workstation in Rust. Plan and decisions: `docs/PLAN.md`. Notes that don't belong in this public repo: `docs/NOTES.local.md`.
 The C++ app in `../Mcaster1DAWCast_OLD` is a read-only reference and holds the old history. Never push from there.
 
-## State: phase 3 done, 2.0.19-alpha
+## State: phase 3 done, 2.0.20-alpha
 
 Works: files on tracks (WAV, AIFF, FLAC, MP3, M4A, Ogg Vorbis and Opus), moving, splitting, trimming, fades, undo, volume, pan,
 mute, solo, recording while the rest plays, choice of devices, mixer with buses and sends, AU and VST3 on tracks, buses and the master, projects, recovery after a crash, export
@@ -64,6 +64,8 @@ Limits for now: every edit renders the whole file again, in the window's thread;
 - `app/src/guitar.rs`: Guitar Mode. `engine/src/through.rs` plays the input through the effects of the track, beside the player; the clean
   guitar is recorded. Metronome and count-in are in `Player` (`Beat`), only for the ear. `Project::tempo` is the song's. `--guitar` in test runs
   prints the delay.
+- `core/src/loops.rs`: loops (`Clip::repeat`, in beats), pitch and `set_tempo`. Stretched sound is the last edit of a `Source` (`Change::Fit`), made by
+  `engine/src/stretch.rs`, which leaves drum hits as they are. One tempo for the whole song so far. `app/src/song.rs` has the controls.
 - `app/src/basic.rs`: Basic mode, without mixer and automation. `app/src/help.rs`: the guide; every new control or key goes into it.
   `--basic` and `--help-window` in test runs.
 - `core/src/automation.rs`: lines of points (`Control`, `Lane`); `desk.rs` follows them every 64 frames, plugins in other processes every block;

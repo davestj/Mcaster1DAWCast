@@ -12,6 +12,7 @@ mod player;
 #[allow(dead_code)]
 mod resample;
 mod sound;
+mod stretch;
 mod through;
 mod spectrum;
 mod tags;
@@ -32,6 +33,7 @@ pub use live::{Live, Plays};
 pub use player::{Beat, Player};
 pub use through::{Link, Through};
 pub use sound::{PEAK, Sound};
+pub use stretch::{guess_beats, loop_beats};
 pub use spectrum::{HIGHEST, LOWEST, picture};
 
 /// Every file as it is, and the edited sounds of clips.

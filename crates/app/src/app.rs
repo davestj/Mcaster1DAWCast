@@ -806,8 +806,12 @@ impl App {
         if goes.is_none() || std::mem::take(&mut self.recorder.fresh) { self.remember() }
         self.wave = None;
         let Some(Goes { first, from, track }) = goes else {
-            self.chosen = Some(self.project.add_file(file, length, 0));
+            let clip = self.project.add_file(file, length, 0);
+            self.chosen = Some(clip);
             self.fit = true;
+            if let Some(beats) = dawcast_engine::loop_beats(file) && self.project.set_loop(clip, length, Some(beats)) {
+                self.say(format!("This is a loop of {beats} beats: it follows the tempo. Drag its end to repeat it."));
+            }
             return;
         };
         // What was heard before the recording's place is there, but cut off.
@@ -1150,7 +1154,7 @@ impl App {
                 Mode::Basic => basic::panel(self, ui),
                 Mode::Podcaster => podcast::panel(self, ui),
                 Mode::Guitar => guitar::panel(self, ui),
-                Mode::Pro => self.master(ui),
+                Mode::Pro => { egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| { self.master(ui); crate::song::panel(self, ui) }); }
             }
         });
         egui::CentralPanel::default().frame(egui::Frame::new().fill(brand::WHITE)).show(ui, |ui| {

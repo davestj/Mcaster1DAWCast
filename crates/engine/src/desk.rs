@@ -172,7 +172,7 @@ impl Desk {
         let mut block = vec![0.0; out.len()];
         for t in &p.tracks {
             block.fill(0.0);
-            clips(t, sounds, from, &mut block);
+            clips(p, t, sounds, from, &mut block);
             if let Some(now) = live.get(&t.id) { block.iter_mut().zip(now).for_each(|(o, s)| *o += s) }
             self.chain(p, sounds, &t.inserts, from, from as i64, at, &mut block, &mut problem);
             let here = from as i64 - self.stages[0] as i64;
@@ -230,7 +230,7 @@ impl Desk {
                         // The effect may be behind others, so it works on sound from a little earlier.
                         let early = (-here).clamp(0, sound.len() as i64 / 2) as usize;
                         for t in p.tracks.iter().filter(|t| (t.id == k || t.output == Some(k)) && p.heard(t)) {
-                            clips(t, sounds, here.max(0) as u64, &mut key[early * 2..]);
+                            clips(p, t, sounds, here.max(0) as u64, &mut key[early * 2..]);
                             if let Some(past) = self.voices.get(&t.id) {
                                 let behind = (from as i64 - here).max(0) as usize * 2;
                                 let end = past.len().saturating_sub(behind);
@@ -327,11 +327,30 @@ fn sweep(last: &mut Option<f32>, frames: usize, moves: bool, to: impl Fn(usize) 
 }
 
 /// A track's own sound, before everything else.
-fn clips(t: &Track, sounds: &Sounds, from: u64, out: &mut [f32]) {
+fn clips(p: &Project, t: &Track, sounds: &Sounds, from: u64, out: &mut [f32]) {
     let to = from + out.len() as u64 / 2;
     for c in &t.clips {
         let (begin, end) = (c.start.max(from), c.end().min(to));
         let Some(sound) = sounds.get(&c.source).filter(|_| begin < end) else { continue };
+        if let Some(round) = c.round(&p.tempo, p.rate) {
+            // Each time is as near to its beat as a frame can be, so it never drifts.
+            let (mut at, all) = (begin, sound.frames.len() as u64);
+            while at < end {
+                let place = c.offset + at - c.start;
+                let time = ((place as f64 + 0.5) / round).floor();
+                let (first, next) = ((time * round).round() as u64, ((time + 1.0) * round).round() as u64);
+                let (inside, many) = (place.saturating_sub(first), next.max(place + 1) - place);
+                for n in 0..many.min(end - at) {
+                    let Some(f) = sound.frames.get((inside + n).min(all.saturating_sub(1)) as usize) else { break };
+                    let v = c.volume(at + n - c.start);
+                    let o = (at + n - from) as usize * 2;
+                    out[o] += f[0] * v;
+                    out[o + 1] += f[1] * v;
+                }
+                at += many;
+            }
+            continue;
+        }
         let first = (c.offset + begin - c.start) as usize;
         let frames = sound.frames.get(first..).unwrap_or_default();
         let place = &mut out[(begin - from) as usize * 2..(end - from) as usize * 2];

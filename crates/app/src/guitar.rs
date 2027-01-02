@@ -174,12 +174,18 @@ impl App {
     /// Clicks while it plays, and bars that are counted before a recording.
     pub fn beat(&self, records: bool) -> Beat {
         let s = &self.recorder.settings;
-        Beat { count: if records && s.mode == Mode::Guitar { s.count_in.unwrap_or(1) } else { 0 }, clicks: s.metronome && s.mode == Mode::Guitar }
+        let music = matches!(s.mode, Mode::Guitar | Mode::Pro);
+        Beat { count: if records && s.mode == Mode::Guitar { s.count_in.unwrap_or(1) } else { 0 }, clicks: s.metronome && music }
     }
 
+    /// Loops come along, and what plays goes on at the same beat.
     fn set_tempo(&mut self, tempo: Tempo) {
-        self.project.tempo = tempo;
-        self.changed();
+        let (at, old) = (self.playhead(), self.project.tempo.beat(self.project.rate));
+        let loops = self.project.tracks.iter().flat_map(|t| &t.clips).any(|c| c.repeat.is_some());
+        self.project.set_tempo(tempo);
+        if !loops { return self.changed() }
+        self.after_history();
+        self.seek((at as f64 / old * self.project.tempo.beat(self.project.rate)).round() as u64, true);
     }
 
     /// The speed of the last taps.
@@ -297,23 +303,7 @@ fn session(app: &mut App, ui: &mut Ui) {
     }
 
     title(ui, "Click");
-    let tempo = app.project.tempo;
-    let mut new = tempo;
-    ui.horizontal(|ui| {
-        let r = ui.add_sized([72.0, 26.0], egui::DragValue::new(&mut new.bpm).range(Tempo::RANGE).speed(0.5).max_decimals(1).suffix(" BPM")).on_hover_text("Beats in a minute. Drag, or click to type.");
-        brand::name(ui, &r, "Tempo");
-        if (r.drag_started() || r.gained_focus()) && !busy { app.remember() }
-        ui.add_enabled_ui(!busy, |ui| {
-            let c = egui::ComboBox::from_id_salt("beats").width(44.0).selected_text(format!("{}/4", new.beats)).show_ui(ui, |ui| for n in 2..=7 { ui.selectable_value(&mut new.beats, n, format!("{n}/4")); });
-            brand::name(ui, &c.response, "Beats in a bar");
-            c.response.on_hover_text("Beats in a bar. The first one clicks higher.");
-        });
-        if ui.add_enabled(!busy, egui::Button::new("Tap").min_size(vec2(ui.available_width(), 26.0))).on_hover_text("Tap along with the song to find its tempo").clicked() {
-            app.tap();
-            new = app.project.tempo;
-        }
-    });
-    if new != app.project.tempo && !busy { app.set_tempo(new) }
+    tempo_row(app, ui);
     ui.horizontal(|ui| {
         let s = &mut app.recorder.settings;
         let b = egui::Button::new(RichText::new("Metronome").color(if s.metronome { brand::NAVY } else { brand::TEXT })).min_size(vec2(half, 26.0));
@@ -337,6 +327,28 @@ fn session(app: &mut App, ui: &mut Ui) {
     title(ui, "Delay");
     delay(app, ui, half);
     if app.recorder.settings != before && let Err(e) = app.recorder.settings.save() { app.complain(format!("The settings can't be saved: {e}")) }
+}
+
+/// Tempo, beats in a bar, and a button to tap along with.
+pub fn tempo_row(app: &mut App, ui: &mut Ui) {
+    let busy = app.recorder.busy();
+    let tempo = app.project.tempo;
+    let mut new = tempo;
+    ui.horizontal(|ui| {
+        let r = ui.add_sized([72.0, 26.0], egui::DragValue::new(&mut new.bpm).range(Tempo::RANGE).speed(0.5).max_decimals(1).suffix(" BPM")).on_hover_text("Beats in a minute. Drag, or click to type.");
+        brand::name(ui, &r, "Tempo");
+        if (r.drag_started() || r.gained_focus()) && !busy { app.remember() }
+        ui.add_enabled_ui(!busy, |ui| {
+            let c = egui::ComboBox::from_id_salt("beats").width(44.0).selected_text(format!("{}/4", new.beats)).show_ui(ui, |ui| for n in 2..=7 { ui.selectable_value(&mut new.beats, n, format!("{n}/4")); });
+            brand::name(ui, &c.response, "Beats in a bar");
+            c.response.on_hover_text("Beats in a bar. The first one clicks higher.");
+        });
+        if ui.add_enabled(!busy, egui::Button::new("Tap").min_size(vec2(ui.available_width(), 26.0))).on_hover_text("Tap along with the song to find its tempo").clicked() {
+            app.tap();
+            new = app.project.tempo;
+        }
+    });
+    if new != app.project.tempo && !busy { app.set_tempo(new) }
 }
 
 /// Strings in standard tuning, from the lowest, in hertz.

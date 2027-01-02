@@ -40,6 +40,40 @@ pub fn marks(painter: &egui::Painter, ruler: Rect, left: f32, zoom: f32, scroll:
     }
 }
 
+/// Bars and beats, as many as there is room for: seconds of each line, its strength, and the bar that begins there.
+fn bars(tempo: &dawcast_core::Tempo, zoom: f32, from: f64, to: f64) -> Vec<(f64, u8, Option<i64>)> {
+    const GAP: f64 = 9.0;
+    let (beat, count) = (tempo.beat(1_000_000) / 1e6, i64::from(tempo.beats.max(1)));
+    let wide = beat * f64::from(zoom);
+    // Steps in parts of a beat, or in bars.
+    let fine = [4, 2, 1].into_iter().find(|n| wide / *n as f64 >= GAP);
+    let bar = wide * count as f64;
+    let every = (0..20).map(|n| 1i64 << n).find(|n| bar * *n as f64 >= if fine.is_some() { 44.0 } else { GAP.max(44.0) }).unwrap_or(1 << 20);
+    let (parts, step) = fine.map_or((1, count * every), |n| (n, 1));
+    let long = beat * step as f64 / parts as f64;
+    let first = (from / long).floor().max(0.0) as i64;
+    let last = (to / long).ceil() as i64;
+    (first..=last).map(|n| {
+        let part = n * step;
+        let whole = part % parts == 0;
+        let begins = whole && part / parts % count == 0;
+        let number = part / parts / count;
+        (n as f64 * long, if begins { 2 } else { u8::from(whole) }, (begins && number % every == 0).then_some(number + 1))
+    }).collect()
+}
+
+fn bar_marks(painter: &egui::Painter, ruler: Rect, left: f32, tempo: &dawcast_core::Tempo, zoom: f32, scroll: f64) {
+    for (time, strong, number) in bars(tempo, zoom, scroll, scroll + f64::from(ruler.width() / zoom)) {
+        let at = left + ((time - scroll) * f64::from(zoom)) as f32;
+        if let Some(n) = number {
+            painter.text(pos2(at + 5.0, ruler.center().y), Align2::LEFT_CENTER, n.to_string(), FontId::monospace(11.5), brand::ON_NAVY);
+        }
+        let high = [5.0, 9.0, ruler.height()][usize::from(strong)];
+        painter.vline(at, ruler.bottom() - high..=ruler.bottom(), Stroke::new(1.0, brand::CORP_BLUE));
+        painter.vline(at, ruler.bottom()..=painter.clip_rect().bottom(), Stroke::new(1.0, if strong == 2 { brand::BORDER } else { brand::ACCENT_BG }));
+    }
+}
+
 /// Navy around gold, so it can be seen on white as well.
 pub fn playhead(p: &egui::Painter, head: f32, y: egui::Rangef, top: f32) {
     p.vline(head, y, Stroke::new(4.0, brand::NAVY));
@@ -54,9 +88,26 @@ impl App {
     /// Where a clip that is moved ends up: at the start of the project, the playhead or another clip, if it is that near.
     fn catch(&self, clip: u64, to: u64, length: u64, near: u64) -> u64 {
         let others = self.project.tracks.iter().flat_map(|t| &t.clips).filter(|c| c.id != clip).flat_map(|c| [c.start, c.end()]);
-        let places: Vec<u64> = others.chain([0, self.playhead()]).collect();
+        let mut places: Vec<u64> = others.chain([0, self.playhead()]).collect();
+        places.extend([self.beat_near(to), self.beat_near(to + length)].into_iter().flatten());
         let all = places.iter().copied().chain(places.iter().filter_map(|p| p.checked_sub(length)));
         all.filter(|p| p.abs_diff(to) <= near).min_by_key(|p| p.abs_diff(to)).unwrap_or(to)
+    }
+}
+
+impl App {
+    /// The line of the grid that is nearest, if it is shown.
+    fn beat_near(&self, to: u64) -> Option<u64> {
+        if !self.shows_bars() { return None }
+        let (rate, t) = (f64::from(self.project.rate), to as f64 / f64::from(self.project.rate));
+        let reach = self.project.tempo.bar(self.project.rate) / rate;
+        let near = bars(&self.project.tempo, self.zoom, t - reach, t + reach).into_iter().map(|b| b.0).min_by(|a, b| (a - t).abs().total_cmp(&(b - t).abs()));
+        // Few lines when everything is far away: then whole bars.
+        near.map(|n| (n * rate).round() as u64)
+    }
+
+    pub fn shows_bars(&self) -> bool {
+        self.recorder.settings.bars && matches!(self.recorder.settings.mode, Mode::Pro | Mode::Guitar)
     }
 }
 
@@ -93,7 +144,11 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     if let Some(p) = r.interact_pointer_pos().filter(|_| r.clicked() || r.drag_stopped() || r.dragged()) {
         app.seek(frame(p.x), !r.dragged() || r.drag_stopped());
     }
-    marks(&ui.painter().with_clip_rect(lanes), ruler, left, zoom, scroll);
+    if app.shows_bars() {
+        bar_marks(&ui.painter().with_clip_rect(lanes), ruler, left, &app.project.tempo, zoom, scroll);
+    } else {
+        marks(&ui.painter().with_clip_rect(lanes), ruler, left, zoom, scroll);
+    }
     for (n, c) in app.project.chapters.clone().into_iter().enumerate() {
         let at = x(c.at);
         let flag = Rect::from_min_size(pos2(at, ruler.bottom() - 9.0), vec2(8.0, 8.0));
@@ -165,7 +220,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                         app.chosen = Some(c.id);
                     }
                     if let Some(p) = g.interact_pointer_pos().filter(|_| g.dragged()) {
-                        let (to, all) = (frame(p.x), app.sounds.get(&c.source).map(|s| s.frames.len() as u64));
+                        let mut to = frame(p.x);
+                        if i < 2 && !ui.input(|i| i.modifiers.alt) && let Some(beat) = app.beat_near(to).filter(|b| b.abs_diff(to) <= (SNAP / zoom * rate) as u64) { to = beat }
+                        // A loop has no end.
+                        let all = app.sounds.get(&c.source).map(|s| if c.repeat.is_some() { u64::MAX } else { s.frames.len() as u64 });
                         if let (Some(c), Some(all)) = (app.project.clip_mut(c.id), all) {
                             match i {
                                 0 => c.trim_start(to),
@@ -190,7 +248,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 }
                 painter.rect_filled(rect, 6.0, if chosen { brand::WHITE } else { brand::ACCENT_BG });
                 outline(app, &painter, &c, rect, seen, heard);
-                for m in c.marks.iter().filter(|m| (c.offset..c.offset + c.length).contains(&m.at)) {
+                for m in c.marks.iter().filter(|m| c.repeat.is_none() && (c.offset..c.offset + c.length).contains(&m.at)) {
                     let at = x(c.start + m.at - c.offset);
                     painter.vline(at, rect.top() + 2.0..=rect.bottom() - 2.0, Stroke::new(1.0, brand::NAVY));
                     painter.rect_filled(Rect::from_min_size(pos2(at, rect.bottom() - 9.0), vec2(7.0, 6.0)), 1.0, if m.length > 0 { brand::CYAN } else { brand::GOLD });
@@ -273,7 +331,33 @@ fn recording(app: &App, painter: &egui::Painter, lane: Rect, x: &dyn Fn(u64) -> 
     painter.rect(block, 6.0, brand::ACCENT_BG, Stroke::new(2.0, brand::RED), StrokeKind::Inside);
 }
 
+/// A loop is drawn as often as it is heard, with a notch where it begins again.
 fn outline(app: &App, painter: &egui::Painter, c: &dawcast_core::Clip, rect: Rect, seen: Rect, heard: bool) {
+    let Some(round) = c.round(&app.project.tempo, app.project.rate) else { return once(app, painter, c, rect, seen, heard) };
+    let point = f64::from(app.zoom) / f64::from(app.project.rate);
+    let wide = (round * point) as f32;
+    let zero = rect.left() - (c.offset as f64 * point) as f32;
+    // Too small to tell the repetitions apart.
+    if wide < 3.0 {
+        painter.rect_filled(seen.shrink2(vec2(0.0, 16.0)), 0.0, if heard { brand::BLUE } else { brand::BORDER });
+        return;
+    }
+    let mut n = ((seen.left() - zero) / wide).floor().max(0.0);
+    while zero + n * wide < seen.right() {
+        let all = Rect::from_min_max(pos2(zero + n * wide, rect.top()), pos2(zero + (n + 1.0) * wide, rect.bottom()));
+        let part = all.intersect(seen);
+        let one = dawcast_core::Clip { offset: 0, length: round.ceil() as u64, ..c.clone() };
+        if part.is_positive() { once(app, painter, &one, all, part, heard) }
+        if all.left() > rect.left() + 2.0 && all.left() < seen.right() - 2.0 {
+            for (y, by) in [(rect.top(), 5.0), (rect.bottom(), -5.0)] {
+                painter.add(egui::Shape::convex_polygon(vec![pos2(all.left() - 4.0, y), pos2(all.left() + 4.0, y), pos2(all.left(), y + by)], brand::CORP_BLUE, Stroke::NONE));
+            }
+        }
+        n += 1.0;
+    }
+}
+
+fn once(app: &App, painter: &egui::Painter, c: &dawcast_core::Clip, rect: Rect, seen: Rect, heard: bool) {
     let Some(sound) = app.sounds.get(&c.source) else {
         painter.text(seen.center(), Align2::CENTER_CENTER, "The file is missing", FontId::proportional(12.0), brand::RED);
         return;
@@ -395,6 +479,9 @@ pub fn keys(app: &mut App, ctx: &egui::Context) {
     if pressed(M::NONE, Key::E) { app.edit_chosen() }
     if pressed(M::NONE, Key::S) { app.split() }
     if pressed(M::NONE, Key::F) { app.fit = true }
+    if all && pressed(M::NONE, Key::L) { app.toggle_loop() }
+    if pressed(M::NONE, Key::D) { app.repeat_chosen() }
+    if all && pressed(M::NONE, Key::B) { app.toggle_bars() }
     if pressed(M::NONE, Key::C) { app.chapter_here() }
     crate::board::keys(app, ctx);
     if pressed(M::NONE, Key::Delete) || pressed(M::NONE, Key::Backspace) { app.remove() }

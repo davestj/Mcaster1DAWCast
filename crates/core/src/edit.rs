@@ -37,6 +37,9 @@ pub enum Change {
     Band { low: u32, high: u32, gain: i32 },
     /// Takes away a constant offset, separately on each side.
     Center,
+    /// The whole sound, `length` frames of it, becomes `frames` long and so many cents higher. What is `round` is a loop, which goes
+    /// on with its beginning. Always the last of the list.
+    Fit { frames: u64, cents: i32, round: bool },
     /// Puts `length` frames of another sound, from its frame `from` on, before `at`.
     Insert { origin: Origin, from: u64 },
 }
@@ -90,7 +93,7 @@ fn open(marks: &mut [Mark], at: u64, length: u64) {
 }
 
 /// Marks inside of what is deleted go with it.
-fn close(marks: &mut Vec<Mark>, at: u64, length: u64) {
+pub(crate) fn close(marks: &mut Vec<Mark>, at: u64, length: u64) {
     let end = at + length;
     let moved = |p: u64| if p <= at { p } else { p.max(end) - length };
     marks.retain_mut(|m| {

@@ -14,7 +14,7 @@ pub struct Help {
 }
 
 /// Name and text. Lines that begin with "- " are steps or points, others paragraphs.
-pub const TOPICS: [(&str, &str); 15] = [
+pub const TOPICS: [(&str, &str); 16] = [
     ("First steps", "Mcaster1DAWCast records, edits, mixes and masters sound.\n\
         - Press Add files, or drop sound files on the window. Each one gets a track.\n\
         - Press Play, or the space bar. Click the ruler at the top to go to another place.\n\
@@ -34,6 +34,13 @@ pub const TOPICS: [(&str, &str); 15] = [
         - Clips that you move catch the ends of others and the playhead. Hold Alt to move them freely.\n\
         - Clips on the same track may overlap: both are heard.\n\
         For cuts inside a sound, use the wave editor."),
+    ("Loops and tempo", "In Pro, below the master, are the tempo of the song and the chosen clip.\n\
+        - Set the tempo, or press Tap along with the song. Bars and beats shows them on the timeline, and clips are caught by them. Hold Alt to move freely.\n\
+        - Click a clip and press Loop, or L. From then on it follows the tempo, and its pitch stays. Drag its end to repeat it as often as you like.\n\
+        - If a loop plays at half or double speed, choose another number of beats beside Loop. Loops made for ACID know their beats by themselves.\n\
+        - Pitch moves a clip up or down by semitones.\n\
+        - D puts the same clip once more behind itself.\n\
+        If you change the tempo, loops stay on their beats. Ordinary clips stay where they are."),
     ("Wave editor", "Double click a clip, or choose it and press Edit.\n\
         - Drag over the wave to select a part. Without a selection, a tool works on the whole clip.\n\
         - Cut, copy, paste, delete, silence, change the level, normalize, fade or reverse it.\n\
@@ -98,7 +105,7 @@ pub const TOPICS: [(&str, &str); 15] = [
         - Use our MC1 effects in another program: the installer puts them there too, as VST3, and on a Mac also as Audio Units. Look for the maker Mcaster1.\n\
         - A file is missing: put it back where it was, then open the project again.\n\
         - Crackling: close other programs, or bypass effects that need much power."),
-    ("Keys", "Space: play or stop\nHome: go to the start\nR: record\nS: split at the playhead\nE: edit the chosen clip\nDelete: take the chosen clip away\nF: show everything\nX: mixer or tracks\nW: write moves of faders and knobs\nC: add a chapter, in Podcaster\n1 to 9: soundboard, in Podcaster\nF1: this help\nCmd+S: save\nCmd+Z: undo\nShift+Cmd+Z: redo\nIn the wave editor\nCmd+A: select everything\nM: mark\nZ: ends to zero crossings\nEscape: back to the tracks"),
+    ("Keys", "Space: play or stop\nHome: go to the start\nR: record\nS: split at the playhead\nE: edit the chosen clip\nDelete: take the chosen clip away\nF: show everything\nL: loop the chosen clip\nD: the chosen clip once more\nB: bars and beats, or minutes\nX: mixer or tracks\nW: write moves of faders and knobs\nC: add a chapter, in Podcaster\n1 to 9: soundboard, in Podcaster\nF1: this help\nCmd+S: save\nCmd+Z: undo\nShift+Cmd+Z: redo\nIn the wave editor\nCmd+A: select everything\nM: mark\nZ: ends to zero crossings\nEscape: back to the tracks"),
 ];
 
 fn text(ui: &mut Ui, all: &str) {

@@ -79,6 +79,9 @@ impl App {
         if self.recorder.busy() {
             return self.say("Stop the recording first");
         }
+        if self.clip(clip).is_some_and(|c| c.repeat.is_some() || c.source.cents() != 0) {
+            return self.say("This clip follows the tempo or has another pitch. Turn Loop off and set Pitch to 0 to edit its wave.");
+        }
         if self.clip(clip).is_some() {
             self.stop();
             self.chosen = Some(clip);
