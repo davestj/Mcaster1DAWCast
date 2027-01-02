@@ -97,7 +97,7 @@ impl IComponentTrait for Plugin {
             _ => ("Output", BusTypes_::kMain, BusInfo_::BusFlags_::kDefaultActive),
         };
         wide(name, &mut i.name);
-        (i.busType, i.flags) = (kind as _, flags);
+        (i.busType, i.flags) = (kind as _, flags as _);
         kResultOk
     }
     unsafe fn getRoutingInfo(&self, _: *mut RoutingInfo, _: *mut RoutingInfo) -> tresult {
@@ -180,7 +180,7 @@ impl IAudioProcessorTrait for Plugin {
             };
             let (input, key) = (sides(d.inputs, d.numInputs, 0), sides(d.inputs, d.numInputs, 1).filter(|_| self.keyed()));
             let Some(output) = sides(d.outputs, d.numOutputs, 0) else { return kResultOk };
-            let place = d.processContext.as_ref().filter(|c| c.state & ProcessContext_::StatesAndFlags_::kPlaying != 0).map(|c| c.projectTimeSamples);
+            let place = d.processContext.as_ref().filter(|c| c.state & (ProcessContext_::StatesAndFlags_::kPlaying as u32) != 0).map(|c| c.projectTimeSamples);
             let most = if count > 0 { FINE } else { BLOCK };
             let mut at = 0;
             while at < frames {

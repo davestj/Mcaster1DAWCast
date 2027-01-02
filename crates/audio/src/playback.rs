@@ -61,10 +61,18 @@ const READY: f64 = 0.12;
 
 /// Stereo output that doubles as the master clock: video follows what is actually being heard.
 pub struct Playback {
-    stream: cpal::Stream,
+    stream: Stream,
+    /// The device was closed while it played.
+    lost: Arc<AtomicBool>,
     clock: Arc<Clock>,
     opened: Instant,
     pub rate: u32,
+}
+
+enum Stream {
+    System(cpal::Stream),
+    /// Past the mixer of Windows.
+    Direct { _joined: crate::asio::Joined },
 }
 
 struct Clock {
@@ -85,11 +93,28 @@ impl Playback {
     /// Open an output, or the system's choice if the one asked for isn't there. Interleaved stereo goes into the feed.
     /// `live` keeps as little ready as the device allows, for someone who plays along on a keyboard.
     pub fn open(gain: f32, settings: &OutputSettings, live: bool) -> Result<(Self, Feed)> {
+        if let Some(id) = settings.device.as_deref().filter(|d| crate::asio::is(Some(d))) { return Self::open_direct(gain, id, live) }
         // Not every device takes the small buffer that is best.
         if live && settings.buffer.is_none() && let Ok(found) = Self::open_as(gain, settings, true, true) {
             return Ok(found);
         }
         Self::open_as(gain, settings, live, false)
+    }
+
+    fn open_direct(gain: f32, id: &str, live: bool) -> Result<(Self, Feed)> {
+        let (to, made) = std::sync::mpsc::channel();
+        let lost = Arc::new(AtomicBool::new(false));
+        let gone = lost.clone();
+        let make = move |info: &crate::asio::Info| -> crate::asio::Fill {
+            let (clock, feed, mut fill) = sound(gain, info.rate, 2, Some(info.block), live, true);
+            let late = Duration::from_secs_f64(f64::from(info.parts[1]) / f64::from(info.rate));
+            let _ = to.send((clock, feed));
+            Box::new(move |out| fill(out, late))
+        };
+        let joined = crate::asio::play(id, make, move |n| if let crate::asio::News::Lost(_) = n { gone.store(true, Relaxed) })?;
+        let (clock, feed) = made.recv()?;
+        let rate = joined.info.rate;
+        Ok((Self { stream: Stream::Direct { _joined: joined }, lost, clock, rate, opened: Instant::now() }, feed))
     }
 
     fn open_as(gain: f32, settings: &OutputSettings, live: bool, small: bool) -> Result<(Self, Feed)> {
@@ -107,79 +132,22 @@ impl Playback {
         // About 5 ms.
         let quick = (rate / 188).next_power_of_two();
         let buffer_size = settings.buffer.or(small.then_some(quick)).map_or(BufferSize::Default, BufferSize::Fixed);
-        let clock = Arc::new(Clock {
-            offset: AtomicI64::new(0),
-            started: AtomicBool::new(false),
-            asked: AtomicBool::new(false),
-            underrun_frames: AtomicU64::new(0),
-            buffered_frames: AtomicU32::new(0),
-            latency: AtomicU64::new(0),
-            gain: AtomicU32::new(gain.to_bits()),
-            levels: Default::default(),
-        });
-        // At least a few of the device's own buffers, if a large one was asked for.
-        let room = ((rate as f64 * READY) as usize).max(settings.buffer.unwrap_or(0) as usize * 4);
-        let (out, mut rx) = rtrb::RingBuffer::<f32>::new(room * 2);
-        let c = clock.clone();
-        let mut played = 0u64;
-        let mut meters = [Meter::new(rate), Meter::new(rate)];
-        let (target, block) = if live {
-            let asked = settings.buffer.unwrap_or(quick) as usize;
-            let block = (asked / 2).clamp(64, 512);
-            (if small || settings.buffer.is_some() { asked + block * 2 } else { room / 4 }, block)
-        } else {
-            (room, 512)
-        };
-        let preroll = target * 2 / 3;
+        let (clock, feed, mut fill) = sound(gain, rate, channels, settings.buffer, live, small);
         let stream = device.build_output_stream(
             StreamConfig { channels: channels as u16, sample_rate: rate, buffer_size },
             move |out: &mut [f32], info: &cpal::OutputCallbackInfo| {
-                c.asked.store(true, Relaxed);
                 let t = info.timestamp();
-                let latency = t.playback.duration_since(t.callback);
-                let frames = out.len() / channels;
-                let waiting = rx.slots() / 2;
-                // Start with a little in hand, so a busy moment just after Play isn't heard.
-                let primed = c.started.load(Relaxed) || waiting >= preroll || rx.is_abandoned();
-                let ready = if primed { frames.min(waiting) } else { 0 };
-                c.latency.store(latency.as_nanos() as u64, Relaxed);
-                c.buffered_frames.store(waiting as u32, Relaxed);
-                let gain = f32::from_bits(c.gain.load(Relaxed));
-                out.fill(0.0);
-                if let Ok(chunk) = rx.read_chunk(ready * 2) {
-                    for (i, s) in chunk.into_iter().enumerate() {
-                        meters[i % 2].feed(s);
-                        if i % 2 < channels {
-                            out[i / 2 * channels + i % 2] = s * gain;
-                        }
-                    }
-                }
-                for (m, out) in meters.iter_mut().zip(&c.levels) {
-                    (ready..frames).for_each(|_| m.feed(0.0));
-                    out[0].store(m.vu().to_bits(), Relaxed);
-                    out[1].fetch_max(m.take_peak().to_bits(), Relaxed); // ordered like the floats, as none is negative
-                }
-                if ready > 0 {
-                    let heard_at = clock_nanos() + latency.as_nanos() as i64;
-                    let media = (played as f64 / rate as f64 * 1e9) as i64;
-                    c.offset.store(heard_at - media, Relaxed);
-                    c.started.store(true, Relaxed);
-                }
-                // Running out at the end is not a fault.
-                if ready < frames && c.started.load(Relaxed) && !rx.is_abandoned() {
-                    c.underrun_frames.fetch_add((frames - ready) as u64, Relaxed);
-                }
-                played += ready as u64;
+                fill(out, t.playback.duration_since(t.callback));
             },
             |e| eprintln!("audio output: {e}"),
             None,
         )?;
-        let feed = Feed { out, clock: Some(clock.clone()), room, target, block, gaps: 0 };
-        Ok((Self { stream, clock, rate, opened: Instant::now() }, feed))
+        Ok((Self { stream: Stream::System(stream), lost: Arc::default(), clock, rate, opened: Instant::now() }, feed))
     }
 
     pub fn play(&self) -> Result<()> {
-        Ok(self.stream.play()?)
+        if let Stream::System(s) = &self.stream { s.play()? }
+        Ok(())
     }
 
     /// Media time being heard right now, in seconds; `None` until sound has started.
@@ -191,7 +159,7 @@ impl Playback {
 
     /// The device was opened, but never asks for sound: usually the system's sound service has locked up.
     pub fn dead(&self) -> bool {
-        !self.clock.asked.load(Relaxed) && self.opened.elapsed() > Duration::from_secs(4)
+        self.lost.load(Relaxed) || !self.clock.asked.load(Relaxed) && self.opened.elapsed() > Duration::from_secs(4)
     }
 
     /// When the first sample was heard, on the clock shared with recording.
@@ -224,6 +192,74 @@ impl Playback {
     pub fn underrun_frames(&self) -> u64 {
         self.clock.underrun_frames.load(Relaxed)
     }
+}
+
+/// The clock, the way in, and what fills the device's buffer: with its frames, and the time until they are heard.
+fn sound(gain: f32, rate: u32, channels: usize, buffer: Option<u32>, live: bool, small: bool) -> (Arc<Clock>, Feed, impl FnMut(&mut [f32], Duration) + Send + 'static) {
+    // About 5 ms.
+    let quick = (rate / 188).next_power_of_two();
+    let clock = Arc::new(Clock {
+        offset: AtomicI64::new(0),
+        started: AtomicBool::new(false),
+        asked: AtomicBool::new(false),
+        underrun_frames: AtomicU64::new(0),
+        buffered_frames: AtomicU32::new(0),
+        latency: AtomicU64::new(0),
+        gain: AtomicU32::new(gain.to_bits()),
+        levels: Default::default(),
+    });
+    // At least a few of the device's own buffers, if a large one was asked for.
+    let room = ((rate as f64 * READY) as usize).max(buffer.unwrap_or(0) as usize * 4);
+    let (out, mut rx) = rtrb::RingBuffer::<f32>::new(room * 2);
+    let c = clock.clone();
+    let mut played = 0u64;
+    let mut meters = [Meter::new(rate), Meter::new(rate)];
+    let (target, block) = if live {
+        let asked = buffer.unwrap_or(quick) as usize;
+        let block = (asked / 2).clamp(64, 512);
+        (if small || buffer.is_some() { asked + block * 2 } else { room / 4 }, block)
+    } else {
+        (room, 512)
+    };
+    let preroll = target * 2 / 3;
+    let fill = move |out: &mut [f32], latency: Duration| {
+        c.asked.store(true, Relaxed);
+        let frames = out.len() / channels;
+        let waiting = rx.slots() / 2;
+        // Start with a little in hand, so a busy moment just after Play isn't heard.
+        let primed = c.started.load(Relaxed) || waiting >= preroll || rx.is_abandoned();
+        let ready = if primed { frames.min(waiting) } else { 0 };
+        c.latency.store(latency.as_nanos() as u64, Relaxed);
+        c.buffered_frames.store(waiting as u32, Relaxed);
+        let gain = f32::from_bits(c.gain.load(Relaxed));
+        out.fill(0.0);
+        if let Ok(chunk) = rx.read_chunk(ready * 2) {
+            for (i, s) in chunk.into_iter().enumerate() {
+                meters[i % 2].feed(s);
+                if i % 2 < channels {
+                    out[i / 2 * channels + i % 2] = s * gain;
+                }
+            }
+        }
+        for (m, out) in meters.iter_mut().zip(&c.levels) {
+            (ready..frames).for_each(|_| m.feed(0.0));
+            out[0].store(m.vu().to_bits(), Relaxed);
+            out[1].fetch_max(m.take_peak().to_bits(), Relaxed); // ordered like the floats, as none is negative
+        }
+        if ready > 0 {
+            let heard_at = clock_nanos() + latency.as_nanos() as i64;
+            let media = (played as f64 / rate as f64 * 1e9) as i64;
+            c.offset.store(heard_at - media, Relaxed);
+            c.started.store(true, Relaxed);
+        }
+        // Running out at the end is not a fault.
+        if ready < frames && c.started.load(Relaxed) && !rx.is_abandoned() {
+            c.underrun_frames.fetch_add((frames - ready) as u64, Relaxed);
+        }
+        played += ready as u64;
+    };
+    let feed = Feed { out, clock: Some(clock.clone()), room, target, block, gaps: 0 };
+    (clock, feed, fill)
 }
 
 /// A VU meter's movement: it averages the sound and takes 300 ms to reach a steady level.

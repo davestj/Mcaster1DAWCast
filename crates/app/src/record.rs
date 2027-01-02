@@ -87,6 +87,11 @@ impl Recorder {
         Some(inputs.iter().map(|c| i.peak(*c)).fold(0.0, f32::max))
     }
 
+    /// Whether a device with an ASIO driver is installed.
+    pub fn direct(&self) -> bool {
+        self.devices.all.iter().any(|d| dawcast_engine::asio::is(Some(&d.id)))
+    }
+
     pub fn arm(&mut self) {
         if self.input.is_none() {
             let channels = if self.settings.channels.is_empty() { vec![0, 1] } else { self.settings.channels.clone() };

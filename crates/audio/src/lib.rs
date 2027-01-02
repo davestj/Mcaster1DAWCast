@@ -1,5 +1,7 @@
 //! Sound device discovery, recording and playback for whatever hardware the system reports.
 
+#[allow(unsafe_code, clippy::undocumented_unsafe_blocks)]
+pub mod asio;
 mod hear;
 mod keys;
 mod latency;
@@ -138,6 +140,12 @@ pub fn devices() -> Result<Vec<DeviceInfo>> {
             });
         }
     }
+    // What a driver has is only known once it was open. Until then, two of each are offered.
+    for d in asio::drivers() {
+        let (ins, outs, rate) = asio::known(&d.id).unwrap_or((2, 2, 0));
+        let can = |channels: u16| (channels > 0).then(|| Capability { channels, rates: Vec::new(), default_rate: rate, buffer: None });
+        found.push(DeviceInfo { host: "ASIO".into(), name: format!("{} (ASIO)", d.name), id: d.id, manufacturer: None, interface: "ASIO".into(), input: can(ins), output: can(outs) });
+    }
     Ok(found)
 }
 
@@ -152,7 +160,8 @@ pub fn watch_devices() -> Receiver<Result<Devices>> {
             let now = check_responding().map(|_| {
                 let host = cpal::default_host();
                 let id = |d: Option<cpal::Device>| d.and_then(|d| d.id().ok()).map(|i| i.to_string());
-                let all: Vec<_> = host.devices().map(|l| l.map(|d| id(Some(d))).collect()).unwrap_or_default();
+                let mut all: Vec<_> = host.devices().map(|l| l.map(|d| id(Some(d))).collect()).unwrap_or_default();
+                all.extend(asio::drivers().into_iter().map(|d| Some(format!("{} {:?}", d.id, asio::known(&d.id)))));
                 (all, id(host.default_input_device()), id(host.default_output_device()))
             });
             let failed = now.is_err();

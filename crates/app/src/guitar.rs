@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use dawcast_core::{PluginFormat, Role, Tempo};
-use dawcast_engine::{Beat, Link, OutputSettings, Through};
+use dawcast_engine::{asio, Beat, Link, OutputSettings, Through};
 use eframe::egui::{self, Align2, FontId, RichText, Sense, Stroke, Ui, pos2, vec2};
 use mc1::smith;
 
@@ -99,6 +99,13 @@ impl App {
 
     /// Keeps the live sound as the project and the settings say, in every frame.
     pub fn run_session(&mut self) {
+        // New settings in the driver's own window: everything opens again with them.
+        if asio::changed() && self.recorder.settings.mode == Mode::Guitar && !self.recorder.busy() {
+            self.session.through = None;
+            (self.recorder.input, self.recorder.format) = (None, None);
+            self.recorder.arm();
+            self.say("The sound device has new settings");
+        }
         let clicks = self.beat(false).clicks;
         if let Some(p) = &self.player { p.set_clicks(clicks) }
         let wanted = self.guitar().filter(|t| self.recorder.settings.mode == Mode::Guitar && !t.inputs.is_empty()).and_then(|t| {
@@ -410,12 +417,23 @@ fn level(app: &mut App, ui: &mut Ui, half: f32) {
 }
 
 fn delay(app: &mut App, ui: &mut Ui, half: f32) {
+    let s = &app.recorder.settings;
+    let there = app.recorder.direct();
+    if there && (s.input != s.output || !asio::is(s.input.as_deref())) {
+        ui.add(egui::Label::new(RichText::new("For the shortest delay, choose the same ASIO device beside In and Out at the top.").color(brand::MUTED).size(11.5)).wrap());
+    }
     ui.horizontal(|ui| {
         let (ms, gaps) = app.session.through.as_ref().map_or((None, 0), |t| (t.1.delay(), t.1.gaps()));
         let text = ms.map_or("Not known yet".into(), |m| format!("{m:.1} ms"));
         let word = match ms { None => "", Some(m) if m < 10.0 => "like a real amp", Some(m) if m < 18.0 => "good", Some(_) => "late" };
         ui.add_sized([half, 24.0], egui::Label::new(RichText::new(format!("{text} {word}")).size(11.5)).truncate())
             .on_hover_text(format!("From the string to your ear. Under 10 ms it feels direct. Smaller blocks make it shorter.\n{gaps} gaps so far"));
+        if asio::is(app.recorder.settings.output.as_deref()) {
+            let b = egui::Button::new("Driver settings").min_size(vec2(half - 4.0, 24.0));
+            let open = asio::running().is_some();
+            if ui.add_enabled(open, b).on_hover_text("The window of your interface's driver, where the size of blocks and the sample rate are set").on_disabled_hover_text("The device isn't open yet. Press Test at the top.").clicked() { asio::open_panel() }
+            return;
+        }
         let name = |b: u32| format!("{b} frames");
         let old = app.recorder.settings.guitar_buffer.unwrap_or(USUAL);
         let mut now = old;

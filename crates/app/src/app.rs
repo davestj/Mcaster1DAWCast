@@ -805,7 +805,7 @@ impl App {
             }
             if dead {
                 self.stop();
-                self.complain("The sound output doesn't answer");
+                self.complain("The sound output was closed or doesn't answer. Press Play to try again");
             } else if ended {
                 self.stop();
                 self.place = self.stretch().0;

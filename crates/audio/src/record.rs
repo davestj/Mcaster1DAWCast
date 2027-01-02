@@ -296,6 +296,26 @@ impl Writing {
 }
 
 fn work(settings: &InputSettings, orders: &Receiver<Command>, tell: &Sender<Event>, shared: &Arc<Shared>, tap: rtrb::Producer<i32>) -> Result<()> {
+    if let Some(id) = settings.device.as_deref().filter(|d| crate::asio::is(Some(d))) {
+        let (to, made) = std::sync::mpsc::channel();
+        let (s, gone) = (shared.clone(), shared.clone());
+        let make = move |info: &crate::asio::Info| -> crate::asio::Hear {
+            let all = usize::from(info.inputs);
+            let (tx, rx) = rtrb::RingBuffer::new(info.rate as usize * all * 4);
+            let _ = to.send(rx);
+            let age = (f64::from(info.parts[0]) / f64::from(info.rate) * 1e9) as i64;
+            let mut take = catch(all, info.rate, tx, tap, s, whole);
+            Box::new(move |input| take(input, age))
+        };
+        let joined = crate::asio::listen(id, make, move |n| match n {
+            crate::asio::News::Gap => { gone.xruns.fetch_add(1, Relaxed); }
+            crate::asio::News::Lost(_) => gone.lost.store(true, Relaxed),
+        })?;
+        let all = usize::from(joined.info.inputs);
+        let picked = pick(settings, all)?;
+        let input = InputFormat { device: joined.info.name.clone(), id: joined.info.id.clone(), format: "ASIO".into(), rate: joined.info.rate, channels: picked.len() as u16, inputs: all as u16 };
+        return run(input, picked, made.recv()?, orders, tell, shared);
+    }
     crate::check_responding()?;
     let device = crate::find(settings.device.as_deref(), true)?;
     let ranges: Vec<_> = device.supported_input_configs()?.collect();
@@ -311,22 +331,16 @@ fn work(settings: &InputSettings, orders: &Receiver<Command>, tell: &Sender<Even
         .into_iter()
         .find(|f| ranges.iter().any(|r| at_rate(&r) && r.sample_format() == *f && r.channels() as usize == all))
         .ok_or_else(|| anyhow!("device offers no 24-bit capable format"))?;
-    let picked: Vec<usize> = match settings.channels.as_slice() {
-        [] => (0..all).collect(),
-        c => c.iter().copied().filter(|c| *c < all).collect(),
-    };
-    ensure!(!picked.is_empty(), "the device has only {all} inputs");
+    let picked = pick(settings, all)?;
 
     let _restore = RateGuard::switch(&device, rate)?;
     let buffer_size = settings.buffer.map_or(BufferSize::Default, BufferSize::Fixed);
     let config = StreamConfig { channels: all as u16, sample_rate: rate, buffer_size };
-    let (tx, mut rx) = rtrb::RingBuffer::new(rate as usize * all * 4); // 4 seconds
+    let (tx, rx) = rtrb::RingBuffer::new(rate as usize * all * 4); // 4 seconds
     let stream = match format {
         SampleFormat::I24 => open::<I24>(&device, config, tx, tap, shared, |s| s.inner())?,
         SampleFormat::I32 => open::<i32>(&device, config, tx, tap, shared, |s| s >> 8)?,
-        _ => open::<f32>(&device, config, tx, tap, shared, |s| {
-            (s as f64 * 8_388_608.0).round().clamp(-8_388_608.0, 8_388_607.0) as i32
-        })?,
+        _ => open::<f32>(&device, config, tx, tap, shared, whole)?,
     };
     stream.play()?;
     let input = InputFormat {
@@ -338,6 +352,26 @@ fn work(settings: &InputSettings, orders: &Receiver<Command>, tell: &Sender<Even
         inputs: all as u16,
     };
 
+    run(input, picked, rx, orders, tell, shared)
+}
+
+fn whole(s: f32) -> i32 {
+    (s as f64 * 8_388_608.0).round().clamp(-8_388_608.0, 8_388_607.0) as i32
+}
+
+/// The inputs that are wanted, of all there are.
+fn pick(settings: &InputSettings, all: usize) -> Result<Vec<usize>> {
+    let picked: Vec<usize> = match settings.channels.as_slice() {
+        [] => (0..all).collect(),
+        c => c.iter().copied().filter(|c| *c < all).collect(),
+    };
+    ensure!(!picked.is_empty(), "the device has only {all} inputs");
+    Ok(picked)
+}
+
+/// Writes files and tells levels, as long as the stream delivers.
+fn run(input: InputFormat, picked: Vec<usize>, mut rx: rtrb::Consumer<i32>, orders: &Receiver<Command>, tell: &Sender<Event>, shared: &Arc<Shared>) -> Result<()> {
+    let (all, rate) = (input.inputs as usize, input.rate);
     let mut ready = false;
     let mut read = 0u64;
     let mut heard = Instant::now();
@@ -444,48 +478,18 @@ fn work(settings: &InputSettings, orders: &Receiver<Command>, tell: &Sender<Even
 fn open<T: SizedSample + Send + 'static>(
     device: &cpal::Device,
     config: StreamConfig,
-    mut tx: rtrb::Producer<i32>,
-    mut tap: rtrb::Producer<i32>,
+    tx: rtrb::Producer<i32>,
+    tap: rtrb::Producer<i32>,
     shared: &Arc<Shared>,
     to_i24: fn(T) -> i32,
 ) -> Result<cpal::Stream> {
-    let (data, errors) = (shared.clone(), shared.clone());
-    let channels = config.channels as usize;
-    let rate = config.sample_rate as f64;
-    let mut frames = 0u64;
-    let mut owed = 0usize;
+    let errors = shared.clone();
+    let mut take = catch(config.channels as usize, config.sample_rate, tx, tap, shared.clone(), to_i24);
     Ok(device.build_input_stream(
         config,
         move |input: &[T], info: &cpal::InputCallbackInfo| {
             let t = info.timestamp();
-            let age = t.callback.duration_since(t.capture).as_nanos() as i64;
-            let origin = clock_nanos() - age - (frames as f64 / rate * 1e9) as i64;
-            // A callback can run late but never early, so trust the earliest, and follow the
-            // device's own clock slowly.
-            let old = data.origin.load(Relaxed);
-            data.origin.store(if origin < old { origin } else { old + (origin - old) / 200 }, Relaxed);
-            frames += (input.len() / channels) as u64;
-            data.callback_frames.store((input.len() / channels) as u32, Relaxed);
-
-            if data.tapped.load(Relaxed) && tap.slots() >= input.len() && let Ok(chunk) = tap.write_chunk_uninit(input.len()) {
-                chunk.fill_from_iter(input.iter().map(|s| to_i24(*s)));
-            }
-
-            // Sound that didn't fit earlier is made up with silence, so that what follows stays
-            // in time. Only whole frames, so channels never swap.
-            let fill = owed.min(tx.slots());
-            let fill = fill - fill % channels;
-            if fill > 0 && let Ok(chunk) = tx.write_chunk_uninit(fill) {
-                chunk.fill_from_iter(std::iter::repeat_n(0, fill));
-                owed -= fill;
-            }
-            let n = if owed > 0 { 0 } else { input.len().min(tx.slots()) };
-            let n = n - n % channels;
-            if let Ok(chunk) = tx.write_chunk_uninit(n) {
-                chunk.fill_from_iter(input[..n].iter().map(|s| to_i24(*s)));
-            }
-            owed += input.len() - n;
-            data.lost_frames.fetch_add(((input.len() - n) / channels) as u64, Relaxed);
+            take(input, t.callback.duration_since(t.capture).as_nanos() as i64);
         },
         move |e: cpal::Error| match e.kind() {
             ErrorKind::Xrun => {
@@ -498,6 +502,42 @@ fn open<T: SizedSample + Send + 'static>(
         },
         None,
     )?)
+}
+
+/// Takes what the device brings, and how many nanoseconds ago it was heard.
+fn catch<T: Copy + 'static>(channels: usize, rate: u32, mut tx: rtrb::Producer<i32>, mut tap: rtrb::Producer<i32>, data: Arc<Shared>, to_i24: fn(T) -> i32) -> impl FnMut(&[T], i64) + Send + 'static {
+    let rate = rate as f64;
+    let mut frames = 0u64;
+    let mut owed = 0usize;
+    move |input, age| {
+        let origin = clock_nanos() - age - (frames as f64 / rate * 1e9) as i64;
+        // A callback can run late but never early, so trust the earliest, and follow the
+        // device's own clock slowly.
+        let old = data.origin.load(Relaxed);
+        data.origin.store(if origin < old { origin } else { old + (origin - old) / 200 }, Relaxed);
+        frames += (input.len() / channels) as u64;
+        data.callback_frames.store((input.len() / channels) as u32, Relaxed);
+
+        if data.tapped.load(Relaxed) && tap.slots() >= input.len() && let Ok(chunk) = tap.write_chunk_uninit(input.len()) {
+            chunk.fill_from_iter(input.iter().map(|s| to_i24(*s)));
+        }
+
+        // Sound that didn't fit earlier is made up with silence, so that what follows stays
+        // in time. Only whole frames, so channels never swap.
+        let fill = owed.min(tx.slots());
+        let fill = fill - fill % channels;
+        if fill > 0 && let Ok(chunk) = tx.write_chunk_uninit(fill) {
+            chunk.fill_from_iter(std::iter::repeat_n(0, fill));
+            owed -= fill;
+        }
+        let n = if owed > 0 { 0 } else { input.len().min(tx.slots()) };
+        let n = n - n % channels;
+        if let Ok(chunk) = tx.write_chunk_uninit(n) {
+            chunk.fill_from_iter(input[..n].iter().map(|s| to_i24(*s)));
+        }
+        owed += input.len() - n;
+        data.lost_frames.fetch_add(((input.len() - n) / channels) as u64, Relaxed);
+    }
 }
 
 /// Record a set time from a device, start to finish.

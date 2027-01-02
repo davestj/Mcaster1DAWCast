@@ -11,7 +11,7 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 env:
-  TESTED: -p mc1 -p dawcast-core -p dawcast-engine -p front -p mc1-plugins -p mcaster1dawcast
+  TESTED: -p mc1 -p dawcast-core -p dawcast-engine -p dawcast-audio -p front -p mc1-plugins -p dawcast-publish -p mcaster1dawcast
 defaults:
   run:
     shell: bash
@@ -84,7 +84,8 @@ jobs:
       - name: Build the tests for Windows
         run: |
           cargo build --locked --release -p mcaster1dawcast --target x86_64-pc-windows-gnu
-          cargo test --locked $TESTED --target x86_64-pc-windows-gnu --no-run --message-format=json > built.json
+          cargo test --locked $TESTED --target x86_64-pc-windows-gnu --no-run --message-format=json > built.json || {
+            echo "::error title=Tests::$(jq -r 'select(.message.level? == "error") | .message.rendered' built.json | head -c 3000 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"; exit 1; }
           mkdir windows
           cargo build --locked -p mc1-plugins --lib --target x86_64-pc-windows-gnu
           cp target/x86_64-pc-windows-gnu/debug/mc1_plugins.dll windows/

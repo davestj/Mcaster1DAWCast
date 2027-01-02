@@ -86,6 +86,7 @@ pub const TOPICS: [(&str, &str); 18] = [
         - Press Match my guitar and strum hard for five seconds. Then the amp is driven as by your guitar itself.\n\
         - Press Hear the amp to play through it. Turn off direct monitoring on the interface, or you hear the clean guitar too.\n\
         - Delay is the time from the string to your ear. Smaller blocks make it shorter. If it crackles, choose larger ones.\n\
+        - On Windows, choose the ASIO device of your interface beside In and Out, the same for both. It is the fastest way. Driver settings opens its own window for the size of blocks.\n\
         - Set the tempo, or tap it. The metronome and the count-in are only for your ears.\n\
         - Press Record guitar. The clean guitar is recorded, so you can choose another amp afterwards.\n\
         Recording again over the same place replaces what was there."),

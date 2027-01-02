@@ -307,5 +307,7 @@ fn main() -> Result<()> {
             Ok(Box::new(app))
         }),
     );
+    // Some drivers hold on to their device otherwise.
+    dawcast_engine::asio::close();
     run.map_err(|e| anyhow::anyhow!("{e}"))
 }

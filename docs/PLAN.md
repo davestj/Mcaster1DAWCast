@@ -222,7 +222,8 @@ effects are VST3 and AU, as it stands on the same base, and runs inside the prog
 
 Done on 2027-01-02, 2.0.19 and 2.0.20, except for ASIO on Windows, and not yet played with a real guitar. Loops are in 2.0.20; notes, MIDI
 and tempo changes within a song in 2.0.21 (no pitch bend yet). Publishing is in 2.0.22, tried with servers
-on this computer but not yet with a real WordPress site or the live blog. ASIO comes next.
+on this computer but not yet with a real WordPress site or the live blog. ASIO is in 2.0.23,
+tried with a stand-in for a driver, not yet with a real interface.
 
 Goals: under 10 ms from string to ear, with ASIO on Windows; names of our own for amps, pedals and studios, never a maker's; the sound is
 judged by Dave in a blind comparison.

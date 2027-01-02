@@ -1448,3 +1448,17 @@ fn files_are_published() {
     h.run_steps(4);
     assert!(matches!(h.state().publishing.entries[2].state, State::Sent(_)));
 }
+
+/// The stand-in for a driver is in the audio crate; here only what the panel offers.
+#[test]
+fn asio_devices_are_offered_for_the_guitar() {
+    let mut h = window();
+    h.state_mut().recorder.settings.mode = crate::keep::Mode::Guitar;
+    h.state_mut().add_guitar(false);
+    h.run_steps(3);
+    assert!(h.query_by_label("Driver settings").is_none());
+    h.state_mut().recorder.settings.output = Some("asio:{1}".into());
+    h.run_steps(3);
+    h.get_by_label("Driver settings");
+    apart(&h, SCREEN, false);
+}

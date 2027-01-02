@@ -88,41 +88,40 @@ fn work(shared: &Arc<Shared>, tap: &Mutex<rtrb::Consumer<i32>>, blocks: &crate::
     hurry();
     // Waits for the one before, if that is still finishing.
     let mut tap = tap.lock().unwrap_or_else(|e| e.into_inner());
-    crate::check_responding()?;
-    let device = match &output.device {
-        Some(id) => crate::find(Some(id), false).or_else(|_| crate::find(None, false))?,
-        None => crate::find(None, false)?,
-    };
-    let default = device.default_output_config()?;
-    let (rate, channels) = (default.sample_rate(), default.channels() as usize);
-    ensure!(device.supported_output_configs()?.any(|c| c.sample_format() == SampleFormat::F32), "output device has no float format");
     let (mut tx, rx) = rtrb::RingBuffer::<f32>::new(format.rate as usize / 2 * 2);
-    let mut follow = Follow::new(rx, format.rate, rate);
     effects(0, &mut []);
-    let blocks = blocks.clone();
-    let s = shared.clone();
-    let stream = device.build_output_stream(
-        StreamConfig { channels: channels as u16, sample_rate: rate, buffer_size: output.buffer.map_or(BufferSize::Default, BufferSize::Fixed) },
-        move |out: &mut [f32], info: &cpal::OutputCallbackInfo| {
-            let t = info.timestamp();
-            let frames = out.len() / channels;
-            let incoming = blocks.get();
-            follow.fill(frames, incoming, |i, sample| {
-                let f = &mut out[i * channels..(i + 1) * channels];
-                f.fill(0.0);
-                f.iter_mut().zip(sample).for_each(|(o, s)| *o = s.clamp(-1.0, 1.0));
-            });
-            s.gaps.store(follow.gaps, Relaxed);
-            // What came in at once had to be waited for as well.
-            let waiting = (follow.usual + incoming as f64) / follow.from as f64;
-            if follow.running {
-                s.delay.store((waiting as f32 + t.playback.duration_since(t.callback).as_secs_f32()).to_bits(), Relaxed);
-            }
-        },
-        |e| eprintln!("hearing the input: {e}"),
-        None,
-    )?;
-    stream.play()?;
+    let lost = Arc::new(Mutex::new(None::<String>));
+    let _stream = if let Some(id) = output.device.as_deref().filter(|d| crate::asio::is(Some(d))) {
+        let (from, blocks, s, gone) = (format.rate, blocks.clone(), shared.clone(), lost.clone());
+        let make = move |info: &crate::asio::Info| -> crate::asio::Fill {
+            let mut fill = play(Follow::new(rx, from, info.rate), 2, blocks, s);
+            let late = Duration::from_secs_f64(f64::from(info.parts[1]) / f64::from(info.rate));
+            Box::new(move |out| fill(out, late))
+        };
+        let tell = move |n| if let crate::asio::News::Lost(why) = n { *gone.lock().unwrap() = Some(why) };
+        (None, Some(crate::asio::play(id, make, tell)?))
+    } else {
+        crate::check_responding()?;
+        let device = match &output.device {
+            Some(id) => crate::find(Some(id), false).or_else(|_| crate::find(None, false))?,
+            None => crate::find(None, false)?,
+        };
+        let default = device.default_output_config()?;
+        let (rate, channels) = (default.sample_rate(), default.channels() as usize);
+        ensure!(device.supported_output_configs()?.any(|c| c.sample_format() == SampleFormat::F32), "output device has no float format");
+        let mut fill = play(Follow::new(rx, format.rate, rate), channels, blocks.clone(), shared.clone());
+        let stream = device.build_output_stream(
+            StreamConfig { channels: channels as u16, sample_rate: rate, buffer_size: output.buffer.map_or(BufferSize::Default, BufferSize::Fixed) },
+            move |out: &mut [f32], info: &cpal::OutputCallbackInfo| {
+                let t = info.timestamp();
+                fill(out, t.playback.duration_since(t.callback));
+            },
+            |e| eprintln!("hearing the input: {e}"),
+            None,
+        )?;
+        stream.play()?;
+        (Some(stream), None)
+    };
 
     // What came in while nobody listened is old.
     let old = tap.slots();
@@ -130,6 +129,7 @@ fn work(shared: &Arc<Shared>, tap: &Mutex<rtrb::Consumer<i32>>, blocks: &crate::
     let all = format.inputs as usize;
     let mut now: Vec<Option<[f32; 2]>> = vec![None; tracks.len()];
     while !shared.stop.load(Relaxed) {
+        if let Some(why) = lost.lock().unwrap().take() { anyhow::bail!("the output was closed, because {why}") }
         let frames = (tap.slots() / all).min(BLOCK);
         if frames == 0 {
             std::thread::sleep(Duration::from_micros(300));
@@ -157,6 +157,25 @@ fn work(shared: &Arc<Shared>, tap: &Mutex<rtrb::Consumer<i32>>, blocks: &crate::
     Ok(())
 }
 
+/// Fills the output's buffer with what `follow` has; its second value is the time until that is heard.
+fn play(mut follow: Follow, channels: usize, blocks: crate::record::BlockFrames, s: Arc<Shared>) -> impl FnMut(&mut [f32], Duration) + Send + 'static {
+    move |out, late| {
+        let frames = out.len() / channels;
+        let incoming = blocks.get();
+        follow.fill(frames, incoming, |i, sample| {
+            let f = &mut out[i * channels..(i + 1) * channels];
+            f.fill(0.0);
+            f.iter_mut().zip(sample).for_each(|(o, s)| *o = s.clamp(-1.0, 1.0));
+        });
+        s.gaps.store(follow.gaps, Relaxed);
+        // What came in at once had to be waited for as well.
+        let waiting = (follow.usual + incoming as f64) / follow.from as f64;
+        if follow.running {
+            s.delay.store((waiting as f32 + late.as_secs_f32()).to_bits(), Relaxed);
+        }
+    }
+}
+
 /// Ask the system to wake this thread on time.
 pub fn hurry() {
     #[cfg(target_os = "macos")]
@@ -167,6 +186,16 @@ pub fn hurry() {
         const USER_INTERACTIVE: u32 = 0x21;
         // SAFETY: changes only the calling thread; if refused, it goes on as before.
         unsafe { pthread_set_qos_class_self_np(USER_INTERACTIVE, 0) };
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::{AvSetMmThreadCharacteristicsW, GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL};
+        let name: Vec<u16> = "Pro Audio\0".encode_utf16().collect();
+        let mut task = 0;
+        // SAFETY: both change only the calling thread; the name ends with a zero and outlives the call.
+        unsafe {
+            if AvSetMmThreadCharacteristicsW(name.as_ptr(), &mut task).is_null() { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL); }
+        }
     }
 }
 

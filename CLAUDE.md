@@ -3,7 +3,7 @@
 Digital audio workstation in Rust. Plan and decisions: `docs/PLAN.md`. Notes that don't belong in this public repo: `docs/NOTES.local.md`.
 The C++ app in `../Mcaster1DAWCast_OLD` is a read-only reference and holds the old history. Never push from there.
 
-## State: phase 3 done, 2.0.22-alpha
+## State: phase 3 done, 2.0.23-alpha
 
 Works: files on tracks (WAV, AIFF, FLAC, MP3, M4A, Ogg Vorbis and Opus), moving, splitting, trimming, fades, undo, volume, pan,
 mute, solo, recording while the rest plays, choice of devices, mixer with buses and sends, AU and VST3 on tracks, buses and the master, projects, recovery after a crash, export
@@ -72,6 +72,8 @@ Limits for now: every edit renders the whole file again, in the window's thread;
   `engine/src/synth.rs` or the plugin in `Track::player`. `engine/src/midi.rs` reads and writes files. `app/src/roll.rs` is the piano roll (`--notes`),
   `app/src/hands.rs` and `engine/src/hands.rs` keyboards: with an output of their own, except for a plugin while the tracks play; then the
   player takes the keys along. `Project::finish` is the end with the last notes' fading. No pitch bend yet.
+- `audio/src/asio`: ASIO on Windows, from Mcaster1Tuner (ids begin with `asio:`). One thread owns the driver; the input and up to three outputs share
+  it. Its rate and block size are only set in the driver's own window. `fake.rs` is a driver for tests on every system.
 - `publish`: SFTP, SCP and HTTPS PUT from Mcaster1PodBooth, WordPress and our blog (`blog.rs` follows `admin/api` of blog.davestj.com). Everything is a
   draft unless Public is chosen each time. `app/src/publish.rs` is the mode: places in the settings, passwords only in the keychain (in memory in
   tests and with `DAWCAST_HOME`), queue and history in `Settings/published.json`. Its tests run a real `sshd` on 127.0.0.1. `--publish` in test runs.
