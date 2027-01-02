@@ -2045,6 +2045,7 @@ name = "mc1"
 version = "2.0.19-alpha"
 dependencies = [
  "ebur128",
+ "nam-rs",
  "realfft",
  "rtrb",
 ]
@@ -2246,6 +2247,17 @@ dependencies = [
  "hashbrown 0.17.2",
  "indexmap",
  "rustc-hash 1.1.0",
+ "thiserror 2.0.30",
+]
+
+[[package]]
+name = "nam-rs"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5c35c98fe1c187378e23a7e0634668fcc8b883184f3f417260258f17ceb06293"
+dependencies = [
+ "serde",
+ "serde_json",
  "thiserror 2.0.30",
 ]
 

@@ -10,6 +10,7 @@ publish.workspace = true
 [lints]
 
 [dependencies]
+nam-rs = "0.5.1"
 realfft.workspace = true
 rtrb.workspace = true
 

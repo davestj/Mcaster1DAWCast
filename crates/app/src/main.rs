@@ -237,6 +237,7 @@ fn target(o: &Options, file: &Path) -> Result<Target> {
 
 fn main() -> Result<()> {
     dawcast_host::host_if_asked();
+    mc1::smith::files::set_base(keep::base());
     let o = options()?;
     let (project, sounds) = gather(&o)?;
     if let Some(out) = &o.render {

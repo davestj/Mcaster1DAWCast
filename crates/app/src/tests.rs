@@ -1206,3 +1206,34 @@ fn a_tempo_is_kept_in_the_project() {
     let back: Project = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
     assert_eq!(back.tempo, p.tempo);
 }
+
+/// Dropped on the window, a captured amp is played at once, and it can be chosen and taken away in GuitarSmith.
+#[test]
+fn a_captured_amp_is_played_when_it_is_dropped() {
+    let mut h = window();
+    click_on(&mut h, "Guitar mode");
+    click_on(&mut h, "New guitar session");
+    let folder = std::env::temp_dir().join(format!("dawcast-drop-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("My old amp.nam");
+    std::fs::write(&file, r#"{"version":"0.5.4","architecture":"Linear","config":{"receptive_field":1,"bias":false},"weights":[1.0],"sample_rate":48000}"#).unwrap();
+    h.state_mut().add_files(vec![file]);
+    std::fs::remove_dir_all(folder).unwrap();
+    let kept = crate::keep::base().join("Amp captures/My old amp.nam");
+    h.run_steps(2);
+    assert!(kept.exists() && h.query_by_label("You play through My old amp").is_some());
+    let amp = |h: &Harness<'_, App>| h.state().project.tracks[2].inserts[0].values()[mc1::smith::at::CAPTURE];
+    let number = amp(&h);
+    assert!(number > 0.0 && h.state().project.tracks.len() == 3);
+    click_on(&mut h, "Open amp");
+    h.run_steps(3);
+    for (pick, want) in [("None", 0.0), ("My old amp", number)] {
+        let at = h.get_by_role_and_label(Role::ComboBox, "Captured Amp").rect().center();
+        click(&mut h, at);
+        h.run_steps(2);
+        let at = h.get_by_role_and_label(Role::Button, pick).rect().center();
+        click(&mut h, at);
+        h.run_steps(2);
+        assert_eq!(amp(&h), want);
+    }
+}

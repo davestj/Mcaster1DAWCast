@@ -76,6 +76,7 @@ pub const TOPICS: [(&str, &str); 15] = [
         - Amp and room: choose one of six amps, the cabinet and the room, and turn the knobs on the amp itself.\n\
         - Microphones: drag both in front of the speaker. The middle is brighter, the edge darker, and further away more of the room is heard.\n\
         - Pedals: press + for a new one, drag a pedal to another place, and step on its switch to turn it on or off. Pedals behind the amp are for echo and room.\n\
+        - Captured Amp plays a file of Neural Amp Modeler (.nam), of which there are thousands on the internet. Drop it on the window, or put it into the folder that the list opens. Cabinet File does the same with the sound of a cabinet (an IR, as WAV). Both stay in their folder, and a project needs them there.\n\
         - Guitar Level fits your guitar to the amp. Match my guitar sets it."),
     ("Live shows", "Live shows go out through Mcaster1 DSP Encoder 2, a program of its own. Open it once by hand, so that it can be found.\n\
         - In the encoder, set up your server, and choose \"A player with our plugin\" as the input.\n\

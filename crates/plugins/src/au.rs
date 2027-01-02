@@ -343,6 +343,7 @@ impl Au {
             Unit::Percent => AudioUnitParameterUnit::Percent,
             Unit::Seconds => AudioUnitParameterUnit::Seconds,
             Unit::Semitones => AudioUnitParameterUnit::RelativeSemiTones,
+            Unit::File => AudioUnitParameterUnit::Indexed,
             Unit::Ratio => AudioUnitParameterUnit::Ratio,
             Unit::Plain | Unit::Lufs | Unit::PerMinute => AudioUnitParameterUnit::Generic,
         };

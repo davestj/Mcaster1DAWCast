@@ -78,6 +78,11 @@ impl Speaker {
         cone
     }
 
+    /// Acceleration for each volt, between its resonance and where the coil's inductance counts.
+    pub fn push(&self) -> f64 {
+        self.bl / (self.re * self.mms)
+    }
+
     /// Metres a second for each volt at the node from `connect`.
     pub fn speed(&self, ratio: f64) -> f64 {
         1.0 / (self.bl * ratio.sqrt())

@@ -66,6 +66,8 @@ pub enum Unit {
     /// Milliseconds in every minute.
     PerMinute,
     Semitones,
+    /// The number of a file, or 0 for none: `smith::files`.
+    File,
     /// One of several, counted from 0.
     Choice(&'static [&'static str]),
 }
@@ -121,6 +123,7 @@ impl Unit {
             Self::Lufs => format!("{v:.1} LUFS"),
             Self::PerMinute => format!("{v:+.1} ms/min"),
             Self::Semitones => format!("{v:+.1} st"),
+            Self::File => if v < 0.5 { "None".into() } else { format!("File {v:.0}") },
             Self::Choice(of) => of.get(v.round().max(0.0) as usize).map_or_else(String::new, |s| (*s).into()),
         }
     }
@@ -150,7 +153,7 @@ impl Param {
 
     pub fn value(&self, place: f32) -> f32 {
         let p = place.clamp(0.0, 1.0);
-        if let Unit::Choice(_) = self.unit { return (p * self.high).round() }
+        if let Unit::Choice(_) | Unit::File = self.unit { return (p * self.high).round() }
         if self.even() { self.low + p * (self.high - self.low) } else { self.low * (self.high / self.low).powf(p) }
     }
 }

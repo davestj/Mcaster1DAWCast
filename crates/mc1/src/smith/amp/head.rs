@@ -163,6 +163,10 @@ pub struct Head {
     speed: f64,
     last: f64,
     rate: f64,
+    /// Volts at the speaker for each at the power stage's end.
+    share: f64,
+    /// Volts at the speaker now.
+    pub load: f64,
 }
 
 impl Head {
@@ -311,6 +315,7 @@ impl Head {
         let mut inputs = vec![0.0];
         inputs.extend(supplies.iter().map(|s| s.1));
         let preamp = c.solver(rate, &[out]);
+        let share = power.as_ref().map_or(1.0, |p| (8.0 / p.load).sqrt());
         let (power, volts, speed) = match power {
             Some(p) => p.build(speaker, rate),
             None => {
@@ -331,6 +336,8 @@ impl Head {
             speed,
             last: 0.0,
             rate,
+            share,
+            load: 0.0,
         }
     }
 
@@ -343,7 +350,9 @@ impl Head {
             v = v.clamp(-32.0, 32.0);
         }
         self.volts[0] = v;
-        let speed = self.power.next(&self.volts)[0] * self.speed;
+        let out = self.power.next(&self.volts);
+        self.load = out.get(1).copied().unwrap_or(v) * self.share;
+        let speed = out[0] * self.speed;
         let made = (speed - self.last) * self.rate;
         self.last = speed;
         made

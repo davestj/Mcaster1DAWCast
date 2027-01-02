@@ -72,6 +72,10 @@ fn read(unit: mc1::Unit, text: &str) -> Option<f32> {
     {
         return Some(n as f32);
     }
+    let text = if unit == mc1::Unit::File {
+        if text.eq_ignore_ascii_case("none") { return Some(0.0) }
+        text.trim_start_matches("File").trim_start()
+    } else { text };
     let end = text.find(|c: char| !(c.is_ascii_digit() || "+-.".contains(c))).unwrap_or(text.len());
     let v: f32 = text[..end].parse().ok()?;
     let kilo = unit == mc1::Unit::Hz && text[end..].trim_start().to_lowercase().starts_with('k');

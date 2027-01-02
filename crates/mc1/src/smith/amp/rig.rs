@@ -10,7 +10,7 @@ use super::speaker::{ALNICO, ALNICO_LARGE, BASS10, BASS15, Speaker};
 /// The amp takes at least this many steps a second.
 const FAST: f64 = 176_000.0;
 /// Samples each side that changing the rate looks at.
-const REACH: usize = 16;
+pub const REACH: usize = 16;
 /// Where the room hears the amp from, in metres.
 const AIR: f64 = 1.0;
 
@@ -21,10 +21,15 @@ pub struct Choice {
     pub knobs: Knobs,
     pub cabinet: Cabinet,
     pub mics: [Mic; 2],
+    /// Numbers of files, or 0: an amp instead of `model`, and a cabinet instead of `cabinet`.
+    pub capture: u32,
+    pub cabinet_file: u32,
+    /// Whether the captured amp has its cabinet in it, if the user knows better than the file.
+    pub has_cabinet: Option<bool>,
 }
 
 impl Choice {
-    fn speaker(&self) -> Speaker {
+    pub fn speaker(&self) -> Speaker {
         let one = match (self.cabinet, self.model) {
             (Cabinet::Bass15, _) => BASS15,
             (Cabinet::Bass10s, _) => BASS10,
@@ -37,14 +42,14 @@ impl Choice {
 
 /// The last values, always in one piece, oldest first.
 #[derive(Clone)]
-struct Past<T> {
+pub struct Past<T> {
     all: Vec<T>,
     long: usize,
     at: usize,
 }
 
 impl<T: Copy + Default> Past<T> {
-    fn new(long: usize) -> Self {
+    pub fn new(long: usize) -> Self {
         Self {
             all: vec![T::default(); 2 * long],
             long,
@@ -52,13 +57,13 @@ impl<T: Copy + Default> Past<T> {
         }
     }
 
-    fn push(&mut self, x: T) {
+    pub fn push(&mut self, x: T) {
         self.all[self.at] = x;
         self.all[self.at + self.long] = x;
         self.at = (self.at + 1) % self.long;
     }
 
-    fn get(&self) -> &[T] {
+    pub fn get(&self) -> &[T] {
         &self.all[self.at..self.at + self.long]
     }
 }
@@ -80,6 +85,8 @@ macro_rules! dot {
     }};
 }
 
+pub(crate) use dot;
+
 /// Makes microphones at any distance equally loud, so moving one changes the sound and not the volume.
 fn even(answer: &mut [f32], rate: f64) {
     const NOTES: usize = 24;
@@ -95,6 +102,45 @@ fn even(answer: &mut [f32], rate: f64) {
     answer.iter_mut().for_each(|a| *a *= by);
 }
 
+/// The cabinet with its microphones.
+pub struct Cab {
+    /// Of both microphones and of the air before the cabinet, last first.
+    answers: [Vec<f32>; 3],
+    heard: Past<f32>,
+    level: f32,
+}
+
+impl Cab {
+    /// With `file`, a cabinet and its microphone as somebody measured them.
+    pub fn new(choice: &Choice, speaker: &Speaker, rate: f64, file: Option<&[f32]>) -> Self {
+        let turn = |mut a: Vec<f32>| {
+            even(&mut a, rate);
+            a.reverse();
+            a
+        };
+        let (answers, level) = if let Some(f) = file {
+            let a = turn(f.to_vec());
+            ([a.clone(), a.clone(), a], 1.0)
+        } else {
+            let nearest = choice.mics[0].away.min(choice.mics[1].away);
+            let far = Mic { kind: Kind::Condenser, away: AIR, aside: 0.0, angle: 0.0 };
+            let answer = |m: &Mic, nearest| turn(mic::answer(choice.cabinet, speaker.sd, m, nearest, rate));
+            ([answer(&choice.mics[0], nearest), answer(&choice.mics[1], nearest), answer(&far, AIR)], 1.0 / (choice.cabinet.count() as f32).sqrt())
+        };
+        let most = answers.iter().map(Vec::len).max().unwrap_or(1);
+        Self { heard: Past::new(most), answers, level }
+    }
+
+    pub fn next(&mut self, cone: f32) -> [f32; 3] {
+        self.heard.push(cone * self.level);
+        let heard = self.heard.get();
+        std::array::from_fn(|n| {
+            let a = &self.answers[n][..];
+            dot!(&heard[heard.len() - a.len()..], a, f32, 16)
+        })
+    }
+}
+
 /// Never allocates or waits once it is made, so it can run where the sound is played. Making one takes longer.
 pub struct Rig {
     head: Head,
@@ -104,25 +150,15 @@ pub struct Rig {
     down: Vec<f64>,
     given: Past<f64>,
     made: Past<f64>,
-    /// Of both microphones and of the air before the cabinet, last first.
-    answers: [Vec<f32>; 3],
-    heard: Past<f32>,
-    level: f32,
+    cab: Cab,
+    /// Turns volts into what the cabinet of a file expects, if there is one.
+    volts: Option<f64>,
     tiny: f64,
 }
 
 impl Rig {
-    pub fn new(choice: &Choice, rate: f64) -> Self {
+    pub fn new(choice: &Choice, rate: f64, file: Option<&[f32]>) -> Self {
         let speaker = choice.speaker();
-        let nearest = choice.mics[0].away.min(choice.mics[1].away);
-        let far = Mic { kind: Kind::Condenser, away: AIR, aside: 0.0, angle: 0.0 };
-        let answer = |m: &Mic, nearest| {
-            let mut a = mic::answer(choice.cabinet, speaker.sd, m, nearest, rate);
-            even(&mut a, rate);
-            a.reverse();
-            a
-        };
-        let answers = [answer(&choice.mics[0], nearest), answer(&choice.mics[1], nearest), answer(&far, AIR)];
         let times = (FAST / rate).ceil().max(1.0) as usize;
         let taps = 2 * REACH * times;
         let cut = 0.45 / times as f64;
@@ -142,8 +178,8 @@ impl Rig {
             set.iter().map(|v| v * times as f64).collect()
         }).collect();
         let head = Head::new(choice.model, &choice.knobs, &speaker, rate * times as f64);
-        let most = answers.iter().map(Vec::len).max().unwrap_or(1);
-        let mut rig = Self { head, times, up, given: Past::new(long), made: Past::new(down.len()), down, heard: Past::new(most), answers, level: 1.0 / (choice.cabinet.count() as f32).sqrt(), tiny: 1e-10 };
+        let (cab, volts) = (Cab::new(choice, &speaker, rate, file), file.map(|_| speaker.push()));
+        let mut rig = Self { head, times, up, given: Past::new(long), made: Past::new(down.len()), down, cab, volts, tiny: 1e-10 };
         // Tubes and supplies come to rest.
         (0..(rate * 0.05) as usize).for_each(|_| { rig.next(0.0); });
         rig
@@ -156,15 +192,11 @@ impl Rig {
         self.given.push(f64::from(volts) + self.tiny);
         for part in 0..self.times {
             let v = dot!(self.given.get(), &self.up[part], f64, 8);
-            self.made.push(self.head.next(v));
+            let cone = self.head.next(v);
+            self.made.push(self.volts.map_or(cone, |by| self.head.load * by));
         }
         let cone = dot!(self.made.get(), &self.down, f64, 8);
-        self.heard.push(cone as f32 * self.level);
-        let heard = self.heard.get();
-        std::array::from_fn(|n| {
-            let a = &self.answers[n][..];
-            dot!(&heard[heard.len() - a.len()..], a, f32, 16)
-        })
+        self.cab.next(cone as f32)
     }
 
     pub const fn late() -> usize {

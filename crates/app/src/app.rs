@@ -128,6 +128,8 @@ pub struct App {
 
 impl App {
     pub fn new(options: Options, project: Project, sounds: Sounds) -> Self {
+        // Before anything looks for captured amps.
+        mc1::smith::files::set_base(keep::base());
         let news = channel();
         let to = news.0.clone();
         if !cfg!(test) {
@@ -419,7 +421,13 @@ impl App {
 
     pub fn add_files(&mut self, files: Vec<PathBuf>) {
         for f in files {
-            if f.extension().is_some_and(|e| e == "dawcast") { self.open(&f) } else { self.load(f) }
+            if f.extension().is_some_and(|e| e == "dawcast") {
+                self.open(&f);
+            } else if mc1::smith::files::Sort::Amps.fits(&f) {
+                self.add_capture(&f);
+            } else {
+                self.load(f);
+            }
         }
     }
 

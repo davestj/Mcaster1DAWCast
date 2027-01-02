@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The front of GuitarSmith: the amp in its room, the microphones before its speaker, and the pedals.
 
+use std::path::Path;
+use std::sync::Arc;
+
 use egui::{self, Align2, FontId, Pos2, Rect, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
-use mc1::About;
-use mc1::smith::{BEFORE, EACH, PEDALS, PLACES, at, pedals, room};
+use mc1::smith::{BEFORE, EACH, PEDALS, PLACES, at, files::Sort, pedals, room};
+use mc1::{About, Unit};
 
 use crate::brand::{self, AMPS, PEDAL, ROOMS};
 use crate::controls::{self, Style};
@@ -141,7 +144,76 @@ pub fn front(ui: &mut Ui, look: &Look, about: &About, v: &mut [f32], live: &Live
         }
     });
     ui.add_space(4.0);
-    begins | controls_in_row(ui, look, about, &[at::LEVEL, at::ROOM, at::AWAY, at::ROOM_LEVEL, at::OUTPUT], v, 50.0, WIDTH / 5.0)
+    begins |= controls_in_row(ui, look, about, &[at::LEVEL, at::ROOM, at::AWAY, at::ROOM_LEVEL, at::OUTPUT], v, 50.0, WIDTH / 5.0);
+    begins | files_row(ui, about, v, live)
+}
+
+/// Numbers and names of files.
+type Names = Arc<Vec<(u32, String)>>;
+
+/// Amps and cabinets that the user has as files.
+fn files_row(ui: &mut Ui, about: &About, v: &mut [f32], live: &Live<'_>) -> bool {
+    const AGAIN: f64 = 1.0;
+    let before = [at::CAPTURE, at::CAPTURE_IS, at::CABINET_FILE].map(|n| v[n]);
+    ui.add_space(2.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.add_space(8.0);
+        for (sort, n, wide, wrong) in [(Sort::Amps, at::CAPTURE, 190.0, live.seen[3]), (Sort::Cabinets, at::CABINET_FILE, 190.0, live.seen[4])] {
+            // The folder is looked at once a second at most.
+            let (id, now) = (egui::Id::unique(("mc1 files", n)), ui.input(|i| i.time));
+            let kept: Option<(f64, Names)> = ui.data(|d| d.get_temp(id));
+            let all = kept.filter(|k| (0.0..AGAIN).contains(&(now - k.0))).map(|k| k.1).unwrap_or_else(|| {
+                let all = Arc::new(sort.all().into_iter().map(|f| (f.0, f.1)).collect::<Vec<_>>());
+                ui.data_mut(|d| d.insert_temp(id, (now, all.clone())));
+                all
+            });
+            let (name, number) = (about.params[n].name, v[n].round() as u32);
+            let chosen = all.iter().find(|f| f.0 == number).map(|f| f.1.as_str());
+            let text = if number == 0 { "None" } else { chosen.unwrap_or("File is missing") };
+            let bad = number > 0 && (chosen.is_none() || wrong > 0.0);
+            ui.label(egui::RichText::new(name).size(11.0));
+            let r = ui.scope(|ui| {
+                ui.visuals_mut().override_text_color = None;
+                let text = egui::RichText::new(text).size(11.0);
+                egui::ComboBox::from_id_salt(("file", n)).width(wide).truncate().selected_text(if bad { text.color(brand::RED) } else { text }).show_ui(ui, |ui| {
+                    if ui.selectable_label(number == 0, "None").clicked() { v[n] = 0.0 }
+                    for (k, name) in all.iter() {
+                        if ui.selectable_label(*k == number, name).clicked() { v[n] = *k as f32 }
+                    }
+                    if ui.button("Open the folder").on_hover_text(format!("Put your files here:\n{}", sort.folder().display())).clicked() { open(&sort.folder()) }
+                }).response
+            }).inner;
+            brand::name(ui, &r, name);
+            let trouble = if !bad { "" } else if wrong == 2.0 { "\nThis file can't be used, so ours is heard" } else { "\nThe file isn't in its folder, so ours is heard" };
+            r.on_hover_text(format!("{}{trouble}", about.params[n].about));
+            if n == at::CAPTURE {
+                let Unit::Choice(of) = about.params[at::CAPTURE_IS].unit else { continue };
+                let is = (v[at::CAPTURE_IS].round() as usize).min(of.len() - 1);
+                let r = ui.add_enabled_ui(number > 0, |ui| ui.scope(|ui| {
+                    ui.visuals_mut().override_text_color = None;
+                    egui::ComboBox::from_id_salt("capture is").width(110.0).truncate().selected_text(egui::RichText::new(of[is]).size(11.0)).show_ui(ui, |ui| {
+                        for (k, name) in of.iter().enumerate() {
+                            if ui.selectable_label(k == is, *name).clicked() { v[at::CAPTURE_IS] = k as f32 }
+                        }
+                    }).response
+                }).inner).inner;
+                brand::name(ui, &r, about.params[at::CAPTURE_IS].name);
+                r.on_hover_text(about.params[at::CAPTURE_IS].about).on_disabled_hover_text("Choose a captured amp first");
+                ui.add_space(8.0);
+            }
+        }
+    });
+    before != [at::CAPTURE, at::CAPTURE_IS, at::CABINET_FILE].map(|n| v[n])
+}
+
+/// Shows a folder in the system's own window.
+fn open(folder: &Path) {
+    let _ = std::fs::create_dir_all(folder);
+    let with = if cfg!(target_os = "macos") { "open" } else if cfg!(windows) { "explorer" } else { "xdg-open" };
+    let folder = folder.to_path_buf();
+    // Waited for elsewhere, or the finished program stays in the system's list.
+    std::thread::spawn(move || { let _ = std::process::Command::new(with).arg(folder).status(); });
 }
 
 fn level(ui: &mut Ui, look: &Look, name: &str, peak: f32, tip: &str) {

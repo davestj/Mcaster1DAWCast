@@ -80,6 +80,23 @@ impl App {
         self.changed();
     }
 
+    /// A captured amp that was dropped on the window: into its folder, and onto the guitar if there is one.
+    pub fn add_capture(&mut self, file: &std::path::Path) {
+        let name = file.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let number = match smith::files::Sort::Amps.take(file) {
+            Ok(n) => n,
+            Err(e) => return self.complain(format!("{name} can't be copied: {e}")),
+        };
+        let Some(values) = self.smith().map(|i| smith::ABOUT.complete(&i.values())).filter(|_| self.recorder.settings.mode == Mode::Guitar) else {
+            return self.say(format!("{name} is in the list of captured amps in GuitarSmith"));
+        };
+        self.remember();
+        let mut values = values;
+        values[smith::at::CAPTURE] = number as f32;
+        self.set_smith(&values);
+        self.say(format!("You play through {name}"));
+    }
+
     /// Keeps the live sound as the project and the settings say, in every frame.
     pub fn run_session(&mut self) {
         let clicks = self.beat(false).clicks;

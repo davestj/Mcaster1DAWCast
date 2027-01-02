@@ -59,6 +59,8 @@ Limits for now: every edit renders the whole file again, in the window's thread;
   test runs, with `MC1ENC_DATA_DIR` set to a folder of their own, or the sound goes to Dave's encoder.
 - `mc1/src/smith`: MC1 - GuitarSmith. `amp` is from Mcaster1Tuner (never change it there): amps worked out from their circuits, built beside
   the sound by a `Workshop`. `front/src/smith.rs` is its front, `stage.rs` and `stage.wgsl` the 3D scenes. `Effect::exact` is for files.
+  Captured amps (`nam-rs`) and cabinets lie in `Amp captures` and `Cabinets` of the data folder; a value is a number made from the file name
+  (`files.rs`), so that it travels like every other value. `MC1_CAPTURE=x.nam cargo test -p mc1 --test files` tries a real one.
 - `app/src/guitar.rs`: Guitar Mode. `engine/src/through.rs` plays the input through the effects of the track, beside the player; the clean
   guitar is recorded. Metronome and count-in are in `Player` (`Beat`), only for the ear. `Project::tempo` is the song's. `--guitar` in test runs
   prints the delay.
