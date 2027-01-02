@@ -6,7 +6,7 @@ use eframe::egui::{self, pos2};
 
 use crate::app::App;
 use crate::mixer::Ask;
-use crate::panels::{self, Live, WIDTH};
+use crate::panels::{self, Live};
 use crate::brand;
 
 impl App {
@@ -35,7 +35,7 @@ impl App {
             let band = &mut self.mixer.band;
             let place = pos2(60.0 + n as f32 * 30.0, 96.0 + n as f32 * 30.0);
             egui::Window::new(title).id(egui::Id::unique(("effect", id))).open(&mut open).collapsible(false).resizable(false).default_pos(place).show(ctx, |ui| {
-                ui.set_width(WIDTH + 28.0);
+                ui.set_width(panels::width(about) + 28.0);
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new(about.about).color(brand::MUTED));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

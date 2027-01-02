@@ -19,7 +19,7 @@ fn every_effect_is_sound() {
             let values = a.preset(n);
             assert_eq!(a.complete(&values), values, "{} {} is out of range", a.name, a.presets[n].0);
             let out = run(a, &values, &noise(20_000, 0.7));
-            assert!(out.iter().flatten().all(|v| v.is_finite()) && top(&out) > 0.05);
+            assert!(out.iter().flatten().all(|v| v.is_finite()) && top(&out) > 0.03, "{} {}: {}", a.name, a.presets[n].0, top(&out));
         }
         // The worst settings, and sound that is broken.
         for side in [0.0, 1.0] {

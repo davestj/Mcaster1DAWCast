@@ -59,7 +59,7 @@ pub const MAKER_LETTERS: [u8; 4] = *b"Mcs1";
 /// Seconds in which sound may go on after the input has ended.
 fn tail(about: &About) -> f64 {
     match about.kind {
-        mc1::Kind::Reverb | mc1::Kind::Studio | mc1::Kind::Delay => 10.0,
+        mc1::Kind::Reverb | mc1::Kind::Studio | mc1::Kind::Delay | mc1::Kind::Guitar => 10.0,
         _ => 0.0,
     }
 }

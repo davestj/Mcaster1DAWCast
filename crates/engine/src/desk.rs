@@ -95,6 +95,7 @@ pub struct Desk {
     /// The last sound of those who talk live, so effects that listen to them find it a little later.
     voices: HashMap<u64, Vec<f32>>,
     meters: Arc<Meters>,
+    exact: bool,
 }
 
 impl Desk {
@@ -128,7 +129,13 @@ impl Desk {
         let ours = p.inserts().filter(|i| i.format == PluginFormat::Mc1);
         let meters = Arc::new(Meters { all: all.map(|id| (id, Default::default())).collect(), seen: ours.map(|i| (i.id, Default::default())).collect() });
         let late = (tracks + buses + late(&p.master)) as u64;
-        Ok(Self { units, strips, direct: Delay::new(buses), sends: HashMap::new(), stages: [tracks as u64, (tracks + buses) as u64], late, voices: HashMap::new(), meters })
+        Ok(Self { units, strips, direct: Delay::new(buses), sends: HashMap::new(), stages: [tracks as u64, (tracks + buses) as u64], late, voices: HashMap::new(), meters, exact: false })
+    }
+
+    /// For a file: nothing in it depends on how fast the computer is.
+    pub fn exact(mut self) -> Self {
+        self.exact = true;
+        self
     }
 
     /// Frames by which everything comes out later.
@@ -240,7 +247,10 @@ impl Desk {
                             }
                         }
                         if steps == STEP * 2 { effect.set(&now) }
-                        if new && n == 0 { effect.reset() }
+                        if new && n == 0 {
+                            if self.exact { effect.exact() }
+                            effect.reset();
+                        }
                         effect.place(here + (n * steps / 2) as i64);
                         let first = (n * steps).min(key.len());
                         effect.process_keyed(part, &key[first..(first + part.len()).min(key.len())]);

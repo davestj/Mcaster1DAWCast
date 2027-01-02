@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "aac"
-version = "2.0.18-alpha"
+version = "2.0.19-alpha"
 dependencies = [
  "codec",
  "libloading",
@@ -529,7 +529,7 @@ dependencies = [
 
 [[package]]
 name = "codec"
-version = "2.0.18-alpha"
+version = "2.0.19-alpha"
 
 [[package]]
 name = "codespan-reporting"
@@ -743,7 +743,7 @@ checksum = "0c87e182de0887fd5361989c677c4e8f5000cd9491d6d563161a8f3a5519fc7f"
 
 [[package]]
 name = "dawcast-audio"
-version = "2.0.18-alpha"
+version = "2.0.19-alpha"
 dependencies = [
  "anyhow",
  "cpal",
@@ -755,7 +755,7 @@ dependencies = [
 
 [[package]]
 name = "dawcast-core"
-version = "2.0.18-alpha"
+version = "2.0.19-alpha"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -765,7 +765,7 @@ dependencies = [
 
 [[package]]
 name = "dawcast-engine"
-version = "2.0.18-alpha"
+version = "2.0.19-alpha"
 dependencies = [
  "aac",
  "anyhow",
@@ -789,7 +789,7 @@ dependencies = [
 
 [[package]]
 name = "dawcast-host"
-version = "2.0.18-alpha"
+version = "2.0.19-alpha"
 dependencies = [
  "anyhow",
  "dawcast-core",
@@ -1235,7 +1235,7 @@ checksum = "5905ec755cc8386d7928353e4d356d2be3e89e81e5ca01fe630a1ca4d08dc175"
 
 [[package]]
 name = "flac"
-version = "2.0.18-alpha"
+version = "2.0.19-alpha"
 dependencies = [
  "codec",
 ]
@@ -1311,7 +1311,7 @@ dependencies = [
 
 [[package]]
 name = "front"
-version = "2.0.18-alpha"
+version = "2.0.19-alpha"
 dependencies = [
  "egui",
  "egui-wgpu",
@@ -2042,15 +2042,16 @@ checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
 
 [[package]]
 name = "mc1"
-version = "2.0.18-alpha"
+version = "2.0.19-alpha"
 dependencies = [
  "ebur128",
  "realfft",
+ "rtrb",
 ]
 
 [[package]]
 name = "mc1-plugins"
-version = "2.0.18-alpha"
+version = "2.0.19-alpha"
 dependencies = [
  "dawcast-core",
  "dawcast-host",
@@ -2073,7 +2074,7 @@ dependencies = [
 
 [[package]]
 name = "mc1-plugins-au"
-version = "2.0.18-alpha"
+version = "2.0.19-alpha"
 dependencies = [
  "cc",
  "mc1-plugins",
@@ -2081,7 +2082,7 @@ dependencies = [
 
 [[package]]
 name = "mcaster1dawcast"
-version = "2.0.18-alpha"
+version = "2.0.19-alpha"
 dependencies = [
  "anyhow",
  "dawcast-core",
@@ -2185,7 +2186,7 @@ dependencies = [
 
 [[package]]
 name = "mp3"
-version = "2.0.18-alpha"
+version = "2.0.19-alpha"
 dependencies = [
  "codec",
 ]
@@ -2799,7 +2800,7 @@ dependencies = [
 
 [[package]]
 name = "ogg"
-version = "2.0.18-alpha"
+version = "2.0.19-alpha"
 
 [[package]]
 name = "once_cell"
@@ -2815,7 +2816,7 @@ checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 
 [[package]]
 name = "opus"
-version = "2.0.18-alpha"
+version = "2.0.19-alpha"
 dependencies = [
  "codec",
 ]
@@ -2975,7 +2976,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
 name = "player-link"
-version = "2.0.18-alpha"
+version = "2.0.19-alpha"
 dependencies = [
  "directories",
  "rtrb",
@@ -4211,7 +4212,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vorbis"
-version = "2.0.18-alpha"
+version = "2.0.19-alpha"
 dependencies = [
  "codec",
 ]

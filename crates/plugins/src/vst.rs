@@ -325,6 +325,7 @@ pub const fn kind(k: Kind) -> &'static str {
         Kind::Delay => "Fx|Delay",
         Kind::Dynamics => "Fx|Dynamics",
         Kind::Equalizer => "Fx|EQ",
+        Kind::Guitar => "Fx|Distortion",
         Kind::Pitch => "Fx|Pitch Shift",
         Kind::Restoration => "Fx|Restoration",
         Kind::Reverb | Kind::Studio => "Fx|Reverb",

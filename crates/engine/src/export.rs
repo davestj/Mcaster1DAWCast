@@ -51,7 +51,7 @@ fn render(p: &Project, sounds: &Sounds, mut progress: impl FnMut(f32) -> bool, m
     for i in p.inserts().filter(|i| !i.bypass && i.format != PluginFormat::Mc1) {
         rack.insert(i.id, launch(i, true)?);
     }
-    let mut desk = Desk::new(p, &rack)?;
+    let mut desk = Desk::new(p, &rack)?.exact();
     let late = desk.late();
     let (mut at, mut block) = (0, vec![0.0; BLOCK * 2]);
     // What plugins hold back is waited for at the end and left out at the beginning.

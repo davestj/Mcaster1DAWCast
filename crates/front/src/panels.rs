@@ -17,6 +17,11 @@ const NORMAL: &str = "As it starts";
 const BANDS: usize = 10;
 
 pub const WIDTH: f32 = 660.0;
+
+/// Points that the front of this effect needs across.
+pub fn width(about: &About) -> f32 {
+    if about.kind == Kind::Guitar { crate::smith::WIDTH } else { WIDTH }
+}
 const HIGH: f32 = 160.0;
 const NOTES: [&str; 12] = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"];
 
@@ -41,6 +46,7 @@ pub enum Hero {
     Wave,
 }
 
+#[derive(Clone, Copy)]
 pub struct Look {
     pub plate: Plate,
     pub style: Style,
@@ -78,6 +84,7 @@ pub fn look(about: &About) -> Look {
         "podcast.phone_line" | "podcast.voice_lift" => (brand::AMBER, Style::Ring, Answer, (0, 0)),
         "dynamics.l82" => (brand::GRAPHITE, Style::Bakelite, History, (0, 0)),
         _ => match about.kind {
+            Kind::Guitar => (brand::GRAPHITE, Style::Chrome, History, (0, 0)),
             Kind::Studio => (brand::AMBER, Style::Ring, Floor, (0, 0)),
             Kind::Enhancer => (brand::GRAPHITE, Style::Bakelite, Answer, (0, 0)),
             Kind::Equalizer => (brand::OURS, Style::Chrome, Answer, (0, 0)),
@@ -100,7 +107,7 @@ pub fn front(ui: &mut Ui, about: &About, values: &mut [f32], live: &Live<'_>, in
     let look = look(about);
     let behind = ui.painter().add(Shape::Noop);
     let r = egui::Frame::new().inner_margin(egui::Margin { left: 14, right: 14, top: 8, bottom: 22 }).show(ui, |ui| {
-        ui.set_width(WIDTH);
+        ui.set_width(width(about));
         ui.visuals_mut().override_text_color = Some(look.plate.ink);
         ui.horizontal(|ui| {
             ui.add_space(16.0);
@@ -624,6 +631,7 @@ pub fn presets(ui: &mut Ui, about: &About, values: &mut Vec<f32>) -> bool {
 pub fn effect(ui: &mut Ui, about: &About, values: &mut [f32], live: &Live<'_>, band: &mut usize) -> bool {
     front(ui, about, values, live, |ui, look, values| match about.id {
         "mc1.eq.parametric10" => Some(equalizer(ui, look, about, values, band)),
+        "mc1.guitar.smith" => Some(crate::smith::front(ui, look, about, values, live, band)),
         "mc1.dynamics.compressor" => {
             ui.horizontal(|ui| {
                 curve(ui, values, look.plate.accent);

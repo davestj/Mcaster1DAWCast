@@ -673,7 +673,8 @@ fn every_effect_has_a_front() {
     let all: Vec<_> = mc1::all().collect();
     // Side by side, because there are many.
     std::thread::scope(|s| for part in all.chunks(all.len().div_ceil(6)) { s.spawn(move || {
-        for a in part {
+        // GuitarSmith has more than one page, and a test of its own.
+        for a in part.iter().filter(|a| a.kind != mc1::Kind::Guitar) {
             let mut h = window();
             let id = h.state_mut().project.add_plugin(MASTER, PluginFormat::Mc1, a.id, a.name).unwrap();
             h.state_mut().mixer.effects = vec![id];
@@ -702,6 +703,66 @@ fn every_effect_has_a_front() {
             assert_eq!(value(&h), before, "{}", a.id);
         }
     }); });
+}
+
+#[test]
+fn guitarsmith_can_be_played_with_hands() {
+    use mc1::smith::{BEFORE, EACH, PEDALS, at};
+    let mut h = window();
+    let id = h.state_mut().project.add_plugin(MASTER, PluginFormat::Mc1, "mc1.guitar.smith", "GuitarSmith").unwrap();
+    h.state_mut().mixer.effects = vec![id];
+    h.run_steps(4);
+    let about = mc1::find("mc1.guitar.smith").unwrap();
+    let values = |h: &Harness<'_, App>| about.complete(&h.state().project.master[0].values());
+    let all = |h: &Harness<'_, App>, which: &[usize]| {
+        let mut places: Vec<(&str, Rect)> = Vec::new();
+        for n in which.iter().chain(&[at::LEVEL, at::ROOM, at::AWAY, at::ROOM_LEVEL, at::OUTPUT]) {
+            let p = &about.params[*n];
+            let role = match p.unit { mc1::Unit::Choice(of) if of.len() == 2 => Role::Switch, mc1::Unit::Choice(_) => Role::ComboBox, _ => Role::Slider };
+            let r = h.query_by_role_and_label(role, p.name).unwrap_or_else(|| panic!("no {}", p.name)).rect();
+            assert!(Rect::from_min_size(Pos2::ZERO, SCREEN).contains_rect(r), "{} is outside at {r:?}", p.name);
+            for (other, o) in &places {
+                let both = r.intersect(*o);
+                assert!(both.width() <= 1.0 || both.height() <= 1.0, "{} at {r:?} and {other} at {o:?} overlap", p.name);
+            }
+            places.push((p.name, r));
+        }
+    };
+    all(&h, &[1, 2, 3, 4, 5, 6, 7, 21]);
+    turn(&mut h, "Gain", 30.0);
+    assert!(values(&h)[at::GAIN] > 5.5);
+    press(&mut h, Modifiers::COMMAND, Key::Z);
+    assert_eq!(values(&h)[at::GAIN], 5.0);
+    // A microphone is pulled away from the speaker and to its edge.
+    click_on(&mut h, "Microphones");
+    h.run_steps(2);
+    all(&h, &[8, 9, 10, 11, 12, 13, 14, 15, 16]);
+    let a = h.get_by_label("Microphone A").rect().center();
+    drag(&mut h, a, a + vec2(-20.0, 60.0));
+    assert!(values(&h)[at::MIC_A + 1] > 8.0, "{:?}", &values(&h)[8..12]);
+    // A pedal is put down, stepped on, turned, and carried behind the amp.
+    click_on(&mut h, "Pedals");
+    h.run_steps(2);
+    let place = h.get_by_role_and_label(Role::Button, "Add pedal at 2").rect().center();
+    click(&mut h, place);
+    h.run_steps(3);
+    click_on(&mut h, "Overdrive");
+    h.run_steps(3);
+    assert_eq!(values(&h)[PEDALS + EACH..][..5], [5.0, 1.0, 5.0, 5.0, 5.0]);
+    all(&h, &[22, 27, 28, 29, 30, 31, 32, 37, 42, 47, 52, 57]);
+    turn(&mut h, "Pedal 2 A", 30.0);
+    let drive = values(&h)[PEDALS + EACH + 2];
+    assert!(drive > 5.5);
+    let foot = h.get_by_role_and_label(Role::Switch, "Pedal 2 On").rect().center();
+    click(&mut h, foot);
+    assert_eq!(values(&h)[PEDALS + EACH + 1], 0.0);
+    let body = h.get_by_label("Overdrive at 2").rect();
+    let hold = body.center_bottom() - vec2(0.0, 3.0);
+    drag(&mut h, hold, hold + vec2(5.0 * 900.0 / 8.3, 0.0));
+    assert_eq!(values(&h)[PEDALS + BEFORE * EACH..][..3], [5.0, 0.0, drive]);
+    assert_eq!(values(&h)[PEDALS + EACH], 0.0);
+    press(&mut h, Modifiers::COMMAND, Key::Z);
+    assert_eq!(values(&h)[PEDALS + EACH], 5.0);
 }
 
 #[test]

@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use egui::{self, Color32, CornerRadius, FontData, FontFamily, RichText, Stroke};
+use crate::controls::Style;
 
 pub const CORP_BLUE: Color32 = Color32::from_rgb(0x15, 0x65, 0xc0);
 pub const GOLD: Color32 = Color32::from_rgb(0xff, 0xc4, 0x2e);
@@ -61,6 +62,51 @@ pub const AMBER: Plate = plate(0x12203a, 0xd6e4f0, 0xffb020);
 pub const GRAPHITE: Plate = plate(0x202022, 0xe8e8e8, 0x2fd0ff);
 #[cfg(test)]
 const PLATES: [Plate; 11] = [OURS, BLACK, SILVER, DEEP_BLUE, PURPLE, SEA, BROWN, MIDNIGHT, STEEL, AMBER, GRAPHITE];
+
+/// An amp of GuitarSmith: what it is covered with, the cloth before its speakers, and its panel with knobs.
+pub struct Amp {
+    pub cover: Color32,
+    pub cloth: Color32,
+    pub plate: Plate,
+    pub style: Style,
+}
+const fn amp(cover: u32, cloth: u32, plate: Plate, style: Style) -> Amp {
+    Amp { cover: rgb(cover), cloth: rgb(cloth), plate, style }
+}
+/// In the order of `mc1::smith::AMPS`.
+pub const AMPS: [Amp; 6] = [
+    amp(0x26272b, 0xb9bfc6, plate(0x17202b, 0xe8eef5, 0x7fd0ff), Style::Bakelite),
+    amp(0xc9a262, 0x5c3a24, plate(0xc2c6cb, 0x14110d, 0x5f2a0c), Style::Pointer),
+    amp(0x1f1f22, 0x77705f, plate(0xd6b25c, 0x17120a, 0x4a2506), Style::Rubber),
+    amp(0x34516f, 0xa9b6c4, plate(0xaab4c0, 0x0f161f, 0x0d3a73), Style::Chrome),
+    amp(0x2a2a2d, 0x9a9da2, plate(0x1d1d20, 0xf0f0f0, 0xff9d5c), Style::Bakelite),
+    amp(0x1b2026, 0x3b424b, plate(0x12203c, 0xe2eaf4, 0xffc42e), Style::Ring),
+];
+/// The pedals, in the order of `mc1::smith::pedals::ALL`.
+pub const PEDAL: [Color32; 15] = [
+    rgb(0x303236), rgb(0xe9edf2), rgb(0x3c4450), rgb(0x1d6fb8), rgb(0xf1f1ee), rgb(0x2f9e5b), rgb(0xe8731c), rgb(0xb5322e), rgb(0x232427), rgb(0x6ec3e6), rgb(0xf0a63a), rgb(0x1f8a86), rgb(0xd9dde3), rgb(0x8a6fc0), rgb(0x7c4a2b),
+];
+/// A room of GuitarSmith. `kind` is its floor: 0 plain, 1 wood, 2 tiles, 3 carpet.
+pub struct Air {
+    pub wall: Color32,
+    pub bricks: f32,
+    pub floor: Color32,
+    pub kind: f32,
+}
+const fn air(wall: u32, bricks: f32, floor: u32, kind: f32) -> Air {
+    Air { wall: rgb(wall), bricks, floor: rgb(floor), kind }
+}
+/// In the order of `mc1::smith::room::NAMES`.
+pub const ROOMS: [Air; 10] = [
+    air(0xd5dae0, 0.0, 0xd5dae0, 0.0), air(0x9fb6cc, 0.0, 0x8b8377, 3.0), air(0xd9cdb8, 0.0, 0x9a6a41, 1.0), air(0xcfd6c9, 0.0, 0xa9a69b, 2.0), air(0xe2ddca, 0.0, 0xb39a75, 2.0),
+    air(0x4b3a34, 0.0, 0x7a4f2e, 1.0), air(0x8b929b, 0.0, 0x565b63, 3.0), air(0x9c5f48, 1.0, 0xa8794d, 1.0), air(0xcfc3ad, 0.0, 0x8a5a35, 1.0), air(0xc9c6bf, 0.0, 0x8e8c87, 0.0),
+];
+
+/// Black or white, whichever can be read better on it.
+pub fn ink_on(c: Color32) -> Color32 {
+    let [r, g, b, _] = c.to_normalized_gamma_f32();
+    if 0.2126 * r.powf(2.2) + 0.7152 * g.powf(2.2) + 0.0722 * b.powf(2.2) > 0.18 { rgb(0x0b0d10) } else { WHITE }
+}
 /// The window of a needle, and its needle.
 pub const PAPER: Color32 = rgb(0xf3e6c4);
 pub const NEEDLE: Color32 = rgb(0x1c1410);
@@ -126,11 +172,19 @@ mod tests {
 
     #[test]
     fn effects_can_be_read() {
-        for p in PLATES {
+        for p in PLATES.into_iter().chain(AMPS.iter().map(|a| a.plate)) {
             for (text, least) in [(p.ink, 7.0), (p.accent, 4.5)] {
                 let (a, b) = (light(text).max(light(p.face)), light(text).min(light(p.face)));
                 assert!((a + 0.05) / (b + 0.05) >= least, "{text:?} on {:?}: {}", p.face, (a + 0.05) / (b + 0.05));
             }
+        }
+    }
+
+    #[test]
+    fn names_on_pedals_can_be_read() {
+        for c in PEDAL {
+            let (a, b) = (light(ink_on(c)).max(light(c)), light(ink_on(c)).min(light(c)));
+            assert!((a + 0.05) / (b + 0.05) >= 4.5, "{c:?}: {}", (a + 0.05) / (b + 0.05));
         }
     }
 

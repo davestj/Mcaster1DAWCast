@@ -75,6 +75,8 @@ pub struct Options {
     /// Start in the mixer, with the windows of our own effects open that are on these places of the project's list.
     pub mixer: bool,
     pub effects: Vec<usize>,
+    /// The page of their fronts, counted from 0.
+    pub page: usize,
     /// Start with the list of plugins for the master.
     pub pick: bool,
     /// Show all lines of automation.
@@ -151,6 +153,7 @@ fn options() -> Result<Options> {
             "--hit" => o.hit = Some(next()?.parse()?),
             "--lines" => o.lines = true,
             "--effect" => o.effects.push(next()?.parse()?),
+            "--page" => o.page = next()?.parse()?,
             "--spectrum" => (o.edit, o.spectrum) = (true, true),
             "--band" => {
                 let text = next()?;
@@ -258,6 +261,7 @@ fn main() -> Result<()> {
             let (edit, select, play, spectral) = (o.edit, o.select, o.play.is_some(), o.spectrum);
             let ours: Vec<u64> = project.inserts().map(|i| i.id).collect();
             let lines = if o.lines { project.automation.iter().map(|l| l.control).collect() } else { Vec::new() };
+            let page = o.page;
             let (mixer, effects) = (o.mixer, o.effects.iter().filter_map(|n| ours.get(*n).copied()).collect());
             let pick = o.pick.then_some(MASTER);
             let podcast = o.podcast;
@@ -272,7 +276,7 @@ fn main() -> Result<()> {
                     println!("icon in the tray: {}", app.tray.is_some());
                 }
             }
-            (app.mixer.open, app.mixer.effects) = (mixer, effects);
+            (app.mixer.open, app.mixer.effects, app.mixer.band) = (mixer, effects, page);
             app.mixer.picking = pick;
             if podcast { app.begin_show() }
             lines.into_iter().for_each(|c| app.show_line(c));

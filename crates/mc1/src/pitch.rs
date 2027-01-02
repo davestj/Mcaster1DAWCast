@@ -82,27 +82,29 @@ impl Shift {
 }
 
 /// Hears which note is sung.
-struct Listener {
+pub struct Listener {
     rate: f32,
+    /// Hertz it looks down to.
+    lowest: f32,
     every: usize,
     soft: [Filter; 2],
     held: Vec<f32>,
     n: usize,
     /// Hertz, or 0.
-    hertz: f32,
+    pub hertz: f32,
 }
 
 const HEARD: usize = 1_024;
 const LOOKED: usize = 512;
 
 impl Listener {
-    fn new(rate: f32) -> Self {
+    pub fn new(rate: f32, lowest: f32) -> Self {
         let every = (rate / 12_000.0).round().max(1.0) as usize;
         let mut soft: [Filter; 2] = Default::default();
         soft.iter_mut().for_each(|s| s.bend(Shape::LowPass, 0.0, 1_800.0, 0.707, rate));
-        Self { rate: rate / every as f32, every, soft, held: vec![0.0; HEARD], n: 0, hertz: 0.0 }
+        Self { rate: rate / every as f32, lowest, every, soft, held: vec![0.0; HEARD], n: 0, hertz: 0.0 }
     }
-    fn hear(&mut self, x: f32) {
+    pub fn hear(&mut self, x: f32) {
         let x = through_one(&mut self.soft, x);
         self.n += 1;
         if !self.n.is_multiple_of(self.every) { return }
@@ -112,7 +114,7 @@ impl Listener {
     }
     fn find(&self, n: usize) -> f32 {
         let at = |i: usize| self.held[(n + 1 + i) % HEARD];
-        let (short, long) = ((self.rate / 1_100.0) as usize, (self.rate / 62.0) as usize);
+        let (short, long) = ((self.rate / 1_100.0) as usize, (self.rate / self.lowest) as usize);
         let mut same = [0.0f32; HEARD - LOOKED];
         let long = long.min(same.len() - 2);
         let here: f32 = (HEARD - LOOKED..HEARD).map(|i| at(i) * at(i)).sum();
@@ -135,7 +137,7 @@ impl Listener {
         let more = if bend.abs() > 1e-9 { (0.5 * (a - c) / bend).clamp(-0.5, 0.5) } else { 0.0 };
         self.rate / (lag as f32 + more)
     }
-    fn clear(&mut self) {
+    pub fn clear(&mut self) {
         self.soft.iter_mut().for_each(Filter::clear);
         self.held.fill(0.0);
         (self.n, self.hertz) = (0, 0.0);
@@ -243,7 +245,7 @@ effect!(PRODUCER, "mc1.channel.vocal_producer", "MC1 Vocal Producer Pro", "Vocal
     ("Natural", &[(0, 25.0), (1, 75.0), (3, 20.0), (4, 40.0), (8, 5.0), (10, 15.0), (11, 30.0)]),
     ("Robot", &[(0, 100.0), (1, 0.0)]),
 ], |rate| Producer {
-    rate, v: [0.0; 14], ear: Listener::new(rate), shift: Shift::new(rate), ratio: 1.0, sung: 0.0, tube: Tube::new(rate), level: Level(0.0), comp: Squeeze::new(),
+    rate, v: [0.0; 14], ear: Listener::new(rate, 62.0), shift: Shift::new(rate), ratio: 1.0, sung: 0.0, tube: Tube::new(rate), level: Level(0.0), comp: Squeeze::new(),
     eq: Default::default(), echo: Line::new(frames(500.0, rate)), soft: [0.0; 2], room: Room::new(rate), dry: Line::new(frames(24.0, rate)), top: Ceiling::default(),
 });
 

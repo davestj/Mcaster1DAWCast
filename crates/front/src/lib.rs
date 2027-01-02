@@ -4,6 +4,8 @@
 pub mod brand;
 pub mod controls;
 pub mod panels;
+mod smith;
+mod stage;
 
 pub use egui;
 pub use egui_wgpu;

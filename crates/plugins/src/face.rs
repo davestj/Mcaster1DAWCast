@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use egui::{Event, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, Ui, Vec2, pos2, vec2};
 use egui_wgpu::{RenderState, RendererOptions, ScreenDescriptor, WgpuConfiguration};
-use front::panels::{self, Live, MOMENTS, WIDTH};
+use front::panels::{self, Live, MOMENTS};
 use front::{brand, controls};
 use mc1::About;
 
@@ -50,7 +50,7 @@ pub struct Face {
 fn draw(ui: &mut Ui, core: &Core, values: &mut Vec<f32>, bypass: &mut bool, live: &Live<'_>, band: &mut usize) -> f32 {
     let about = core.about;
     let r = egui::Frame::new().inner_margin(egui::Margin::same(MARGIN)).show(ui, |ui| {
-        ui.set_width(WIDTH + 28.0);
+        ui.set_width(panels::width(about) + 28.0);
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(about.about).color(brand::MUTED));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -71,7 +71,7 @@ fn draw(ui: &mut Ui, core: &Core, values: &mut Vec<f32>, bypass: &mut bool, live
 pub fn size(about: &'static About) -> (f32, f32) {
     let (ctx, core) = (egui::Context::default(), Core::new(about));
     brand::apply(&ctx);
-    let wide = WIDTH + 28.0 + 2.0 * f32::from(MARGIN);
+    let wide = panels::width(about) + 28.0 + 2.0 * f32::from(MARGIN);
     let mut high = 0.0;
     // Fonts and the zoom are there from the second time on.
     for _ in 0..3 {

@@ -11,6 +11,7 @@ mod rack;
 mod rooms;
 mod see;
 mod shine;
+pub mod smith;
 mod spectral;
 mod studio;
 mod tubes;
@@ -36,6 +37,8 @@ pub trait Effect: Send {
     fn sees(&self) -> [f32; 16] {
         [0.0; 16]
     }
+    /// From now on the sound goes into a file: nothing may depend on how fast the computer is.
+    fn exact(&mut self) {}
     /// Forgets all sound so far.
     fn reset(&mut self);
     /// Frames by which the sound comes out later. Never changes.
@@ -76,6 +79,7 @@ pub enum Kind {
     Dynamics,
     Enhancer,
     Equalizer,
+    Guitar,
     Pitch,
     Restoration,
     Reverb,
@@ -92,6 +96,7 @@ impl Kind {
             Self::Dynamics => "Dynamics",
             Self::Enhancer => "Enhancer",
             Self::Equalizer => "Equalizer",
+            Self::Guitar => "Guitar",
             Self::Pitch => "Pitch",
             Self::Restoration => "Restoration",
             Self::Reverb => "Reverb",
@@ -120,7 +125,7 @@ impl Unit {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Param {
     pub name: &'static str,
     pub unit: Unit,
@@ -172,6 +177,7 @@ pub fn all() -> impl Iterator<Item = &'static About> {
         .chain([&studio::SIGNAL_HILL, &studio::TIDEMARK_A, &studio::TIDEMARK_B, &studio::GRANITE, &pitch::KEYS_OF])
         .chain([&shine::SONIC, &shine::D82, &shine::H82, &shine::L82, &shine::BASS])
         .chain(voice::ALL)
+        .chain([&smith::ABOUT])
 }
 
 pub fn find(id: &str) -> Option<&'static About> {

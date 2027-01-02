@@ -103,6 +103,7 @@ const DONE: &[(&str, fn())] = &[
     ("mc1.enhancer.h82", h82), ("mc1.dynamics.l82", l82), ("mc1.enhancer.bass3", bass), ("mc1.podcast.voice_lift", lift),
     ("mc1.podcast.plosive", plosive), ("mc1.podcast.mouth_click", clicks), ("mc1.podcast.bleed", bleed), ("mc1.podcast.phone_line", phone),
     ("mc1.podcast.remote_restore", remote), ("mc1.podcast.loudness_match", loudness), ("mc1.podcast.stinger", bed), ("mc1.podcast.vodcast_lipsync", lipsync),
+    ("mc1.guitar.smith", guitar),
 ];
 
 #[test]
@@ -134,6 +135,15 @@ fn every_preset_is_usable() {
         all.into_iter().flat_map(|t| t.join().unwrap_or_else(|_| vec!["crashed".into()])).collect()
     });
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+}
+
+/// Its parts have tests of their own in `smith.rs`.
+fn guitar() {
+    let over = |gain: f32| {
+        let out = go("mc1.guitar.smith", &[(1, 2.0), (2, gain), (19, 0.0)], &tone(220.0, 0.2, seconds(1.0)));
+        at(end(&out), 660.0) - at(end(&out), 220.0)
+    };
+    assert!(over(9.0) > over(1.0) + 15.0, "{} {}", over(1.0), over(9.0));
 }
 
 fn graphic() {
