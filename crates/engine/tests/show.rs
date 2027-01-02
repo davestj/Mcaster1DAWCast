@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use dawcast_core::{PluginFormat, Project, Role};
-use dawcast_engine::{Format, Sound, Sounds, Target, check, export, mix};
+use dawcast_engine::{BLOCK, Desk, Format, Live, Plays, Rack, Sound, Sounds, Target, check, export, mix};
 
 const RATE: usize = 48_000;
 
@@ -83,4 +83,58 @@ fn chapters_notes_and_loudness_are_in_the_file() {
         }
     }
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// A voice that comes in live sounds exactly like one from a file, also to the music that steps back for it.
+#[test]
+fn live_voices_are_mixed_like_recorded_ones() {
+    let (mut p, mut sounds) = (Project::default(), Sounds::new());
+    let bus = p.add_bus();
+    let (host, music) = (p.add_track("host", Role::Host), p.add_track("music", Role::Music));
+    p.tracks[0].output = Some(bus);
+    p.add_plugin(host, PluginFormat::Mc1, "mc1.podcast.plosive", "Plosive").unwrap();
+    p.add_plugin(host, PluginFormat::Mc1, "mc1.podcast.mouth_click", "Click").unwrap();
+    p.add_plugin(music, PluginFormat::Mc1, "mc1.dynamics.limiter", "Limiter").unwrap();
+    let i = p.add_plugin(music, PluginFormat::Mc1, "mc1.podcast.stinger", "Stinger").unwrap();
+    p.inserts_mut().filter(|x| x.id == i).for_each(|x| x.key = Some(bus));
+    let voice = tone(300.0, 0.3, 6, |s| (2..4).contains(&s));
+    p.add_take(music, Path::new("music"), 6 * RATE as u64, 0, 0);
+    sounds.insert(Path::new("music").into(), tone(1_000.0, 0.3, 6, |_| true));
+    let mut live = vec![0.0; 6 * RATE / BLOCK * BLOCK * 2];
+    let mut desk = Desk::new(&p, &Rack::new()).unwrap();
+    for (n, out) in live.chunks_mut(BLOCK * 2).enumerate() {
+        let now = voice.frames[n * BLOCK..(n + 1) * BLOCK].as_flattened().to_vec();
+        desk.run_live(&p, &sounds, (n * BLOCK) as u64, &[(host, now)].into(), out).unwrap();
+    }
+    p.add_take(host, Path::new("voice"), 6 * RATE as u64, 0, 0);
+    sounds.insert(Path::new("voice").into(), voice);
+    let (mut file, mut desk) = (vec![0.0; live.len()], Desk::new(&p, &Rack::new()).unwrap());
+    for (n, out) in file.chunks_mut(BLOCK * 2).enumerate() { desk.run(&p, &sounds, (n * BLOCK) as u64, out).unwrap() }
+    let worst = live.iter().zip(&file).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+    assert!(loud(&live, 3, 4) > -40.0 && worst < 1e-5, "{worst}");
+}
+
+/// Goes on in real time without a microphone, and plays the tracks only while they play here.
+#[test]
+fn a_live_show_follows_the_tracks() {
+    use std::sync::Mutex;
+    use std::time::Duration;
+    let (mut p, mut sounds) = (Project::default(), Sounds::new());
+    p.add_file(Path::new("all"), 20 * RATE as u64, 0);
+    sounds.insert(Path::new("all").into(), tone(1_000.0, 0.3, 20, |s| s >= 10));
+    let got = Arc::new(Mutex::new(Vec::<f32>::new()));
+    let to = got.clone();
+    let live = Live::start(&p, &sounds, move |s| to.lock().unwrap().extend(s)).unwrap();
+    std::thread::sleep(Duration::from_millis(700));
+    let still = std::mem::take(&mut *got.lock().unwrap());
+    assert!((0.4..0.9).contains(&(still.len() as f64 / 2.0 / RATE as f64)) && still.iter().all(|s| *s == 0.0));
+    let now = (dawcast_engine::clock_nanos() as f64 / 1e9 * RATE as f64) as i64;
+    live.follow(Some(Plays { zero: 12 * RATE as i64 - now, from: 0 }));
+    std::thread::sleep(Duration::from_millis(700));
+    assert!((0.2..0.35).contains(&live.peak()));
+    live.follow(None);
+    std::thread::sleep(Duration::from_millis(200));
+    got.lock().unwrap().clear();
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(got.lock().unwrap().iter().all(|s| s.abs() < 1e-4) && live.problem().is_none());
 }

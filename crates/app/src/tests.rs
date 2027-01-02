@@ -457,6 +457,8 @@ fn nothing_overlaps() {
         let seen = |name: &str, r: &Rect| if name == "Version" { *r } else { r.intersect(Rect::everything_above(line)) };
         for (i, (name, a)) in all.iter().enumerate() {
             assert!(!name.is_empty(), "a control at {a:?} has no name");
+            // The panel on the right scrolls.
+            if a.top() > line && a.left() > size.x - 290.0 && name != "Version" { continue }
             assert!(screen.expand(1.0).contains_rect(*a), "{name} leaves the window of {size:?}: {a:?}");
             for (other, b) in &all[i + 1..] {
                 let both = seen(name, a).intersect(seen(other, b));
@@ -1009,4 +1011,40 @@ fn a_newer_version_is_shown() {
     h.state_mut().updates.found = Some(Ok(new));
     h.run_steps(3);
     assert!(h.query_by_label("Get it").is_some() && h.query_by_label("9.0.0 is here").is_some());
+}
+
+/// A live show reaches the encoder, and ends only after a question.
+#[test]
+fn a_show_goes_on_air() {
+    let folder = crate::keep::base();
+    std::fs::create_dir_all(&folder).unwrap();
+    let hub = player_link::Hub::open_at(&folder).unwrap();
+    hub.attach();
+    let mut h = window();
+    h.state_mut().recorder.settings.mode = crate::keep::Mode::Podcaster;
+    h.state_mut().begin_show();
+    // No microphone is opened in tests.
+    h.state_mut().project.tracks.iter_mut().for_each(|t| t.inputs.clear());
+    h.state_mut().project.tags.title = "Show one".into();
+    h.run_steps(3);
+    click_on(&mut h, "Go on air");
+    let wait = |h: &mut Harness<'_, App>, what: &str, done: &dyn Fn() -> bool| {
+        for _ in 0..500 {
+            h.run_steps(1);
+            if done() { return }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("never: {what}");
+    };
+    wait(&mut h, "connected", &|| hub.player().is_some_and(|p| p.name == "Mcaster1DAWCast" && p.title.as_deref() == Some("Show one")));
+    let got = std::cell::RefCell::new(Vec::new());
+    wait(&mut h, "sound", &|| { hub.read(&mut got.borrow_mut()); got.borrow().len() > 20_000 });
+    click_on(&mut h, "End the live show");
+    assert!(h.state().on_air(), "asked first");
+    click_on(&mut h, "Stay on air");
+    assert!(h.state().on_air() && !h.state().ending);
+    click_on(&mut h, "End the live show");
+    click_on(&mut h, "End it");
+    assert!(!h.state().on_air());
+    wait(&mut h, "gone", &|| hub.player().is_none());
 }

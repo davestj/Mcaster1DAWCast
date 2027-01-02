@@ -25,8 +25,8 @@ enum State {
 
 pub struct Recorder {
     pub settings: Settings,
-    input: Option<Input>,
-    format: Option<InputFormat>,
+    pub input: Option<Input>,
+    pub format: Option<InputFormat>,
     state: State,
     /// Where the first moment of the shared clock would be in the project.
     zero: Option<i64>,
@@ -87,7 +87,7 @@ impl Recorder {
         Some(inputs.iter().map(|c| i.peak(*c)).fold(0.0, f32::max))
     }
 
-    fn arm(&mut self) {
+    pub fn arm(&mut self) {
         if self.input.is_none() {
             let channels = if self.settings.channels.is_empty() { vec![0, 1] } else { self.settings.channels.clone() };
             self.input = Some(Input::open(InputSettings { device: self.settings.input.clone(), channels, ..Default::default() }));
@@ -223,7 +223,8 @@ impl App {
 
     /// Both devices, and the level of the input.
     pub fn devices(&mut self, ui: &mut Ui) {
-        let busy = self.recorder.busy();
+        // Another device would be a hole in a live show.
+        let busy = self.recorder.busy() || self.on_air();
         let r = &mut self.recorder;
         let before = r.settings.clone();
         let name = |id: &Option<String>, all: &Devices| match id {

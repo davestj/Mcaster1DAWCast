@@ -7,6 +7,7 @@ mod desk;
 mod edit;
 mod export;
 mod formats;
+mod live;
 mod player;
 #[allow(dead_code)]
 mod resample;
@@ -18,7 +19,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-pub use dawcast_audio::{Devices, Event, Input, InputFormat, InputSettings, OutputSettings, Part, Take, watch_devices};
+pub use dawcast_audio::{Devices, Event, Input, InputFormat, InputSettings, OutputSettings, Part, Take, clock_nanos, watch_devices};
 use dawcast_core::{Insert, Project, Source};
 use dawcast_host::{Load, Remote};
 pub use batch::{Job, Steps, batch};
@@ -26,6 +27,7 @@ pub use desk::{Desk, Meters};
 pub use edit::{prepare, room};
 pub use export::{Loudness, Made, check, export, measure};
 pub use formats::{Depth, Format, Target};
+pub use live::{Live, Plays};
 pub use player::Player;
 pub use sound::{PEAK, Sound};
 pub use spectrum::{HIGHEST, LOWEST, picture};

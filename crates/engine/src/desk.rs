@@ -92,6 +92,8 @@ pub struct Desk {
     /// How late the sound is behind the tracks' faders, and behind those of the buses.
     stages: [u64; 2],
     late: u64,
+    /// The last sound of those who talk live, so effects that listen to them find it a little later.
+    voices: HashMap<u64, Vec<f32>>,
     meters: Arc<Meters>,
 }
 
@@ -126,7 +128,7 @@ impl Desk {
         let ours = p.inserts().filter(|i| i.format == PluginFormat::Mc1);
         let meters = Arc::new(Meters { all: all.map(|id| (id, Default::default())).collect(), seen: ours.map(|i| (i.id, Default::default())).collect() });
         let late = (tracks + buses + late(&p.master)) as u64;
-        Ok(Self { units, strips, direct: Delay::new(buses), sends: HashMap::new(), stages: [tracks as u64, (tracks + buses) as u64], late, meters })
+        Ok(Self { units, strips, direct: Delay::new(buses), sends: HashMap::new(), stages: [tracks as u64, (tracks + buses) as u64], late, voices: HashMap::new(), meters })
     }
 
     /// Frames by which everything comes out later.
@@ -140,6 +142,18 @@ impl Desk {
 
     /// Plugins that don't work are passed by; the first of them is the error, and the sound is complete all the same.
     pub fn run(&mut self, p: &Project, sounds: &Sounds, from: u64, out: &mut [f32]) -> Result<()> {
+        self.run_live(p, sounds, from, &HashMap::new(), out)
+    }
+
+    /// The same with sound that comes in right now, by the id of its track.
+    pub fn run_live(&mut self, p: &Project, sounds: &Sounds, from: u64, live: &HashMap<u64, Vec<f32>>, out: &mut [f32]) -> Result<()> {
+        for id in live.keys() { self.voices.entry(*id).or_default(); }
+        // Everything up to the end of this block. Who is silent now still has a past.
+        let most = (self.late as usize + 2) * 2 + out.len() * 2;
+        for (id, past) in &mut self.voices {
+            match live.get(id) { Some(now) => past.extend(now), None => past.resize(past.len() + out.len(), 0.0) }
+            past.drain(..past.len().saturating_sub(most));
+        }
         let time = from as f64 / f64::from(p.rate);
         let quarters = time * 2.0;
         let at = Moment { playing: true, time, quarters, bar: (quarters / 4.0).floor() * 4.0, ..Default::default() };
@@ -150,7 +164,8 @@ impl Desk {
         for t in &p.tracks {
             block.fill(0.0);
             clips(t, sounds, from, &mut block);
-            self.chain(p, sounds, &t.inserts, from as i64, at, &mut block, &mut problem);
+            if let Some(now) = live.get(&t.id) { block.iter_mut().zip(now).for_each(|(o, s)| *o += s) }
+            self.chain(p, sounds, &t.inserts, from, from as i64, at, &mut block, &mut problem);
             let here = from as i64 - self.stages[0] as i64;
             self.fade(p, t.id, (p.heard(t), t.gain, t.pan), here, &mut block);
             for s in &t.sends {
@@ -167,18 +182,18 @@ impl Desk {
         self.direct.run(out);
         for b in &p.buses {
             let Some(mut sound) = buses.remove(&b.id) else { continue };
-            self.chain(p, sounds, &b.inserts, from as i64 - self.stages[0] as i64, at, &mut sound, &mut problem);
+            self.chain(p, sounds, &b.inserts, from, from as i64 - self.stages[0] as i64, at, &mut sound, &mut problem);
             self.fade(p, b.id, (!b.mute, b.gain, b.pan), from as i64 - self.stages[1] as i64, &mut sound);
             out.iter_mut().zip(&sound).for_each(|(o, s)| *o += s);
         }
-        self.chain(p, sounds, &p.master, from as i64 - self.stages[1] as i64, at, out, &mut problem);
+        self.chain(p, sounds, &p.master, from, from as i64 - self.stages[1] as i64, at, out, &mut problem);
         self.fade(p, MASTER, (true, p.master_gain, 0.0), from as i64 - self.late as i64, out);
         problem.map_or(Ok(()), |name| Err(anyhow!("{name} isn't working, so it is passed by")))
     }
 
-    /// `here` is the place in the song of the first frame that goes in.
+    /// `from` is where the block begins, `here` the place in the song of the first frame that goes in.
     #[allow(clippy::too_many_arguments)]
-    fn chain(&mut self, p: &Project, sounds: &Sounds, chain: &[Insert], mut here: i64, at: Moment, sound: &mut [f32], problem: &mut Option<String>) {
+    fn chain(&mut self, p: &Project, sounds: &Sounds, chain: &[Insert], from: u64, mut here: i64, at: Moment, sound: &mut [f32], problem: &mut Option<String>) {
         for i in chain {
             let Some(unit) = self.units.get_mut(&i.id) else {
                 if !i.bypass { problem.get_or_insert(i.name.clone()); }
@@ -207,6 +222,13 @@ impl Desk {
                         let early = (-here).clamp(0, sound.len() as i64 / 2) as usize;
                         for t in p.tracks.iter().filter(|t| (t.id == k || t.output == Some(k)) && p.heard(t)) {
                             clips(t, sounds, here.max(0) as u64, &mut key[early * 2..]);
+                            if let Some(past) = self.voices.get(&t.id) {
+                                let behind = (from as i64 - here).max(0) as usize * 2;
+                                let end = past.len().saturating_sub(behind);
+                                let some = end.min(key.len());
+                                let first = key.len() - some;
+                                key[first..].iter_mut().zip(&past[end - some..end]).for_each(|(k, s)| *k += s);
+                            }
                         }
                         key
                     });

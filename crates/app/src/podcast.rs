@@ -243,6 +243,9 @@ fn show(app: &mut App, ui: &mut Ui) {
         app.add_music(f);
     }
 
+    title(ui, "Live");
+    crate::air::show(app, ui);
+
     crate::board::show(app, ui);
 
     title(ui, "Chapters");

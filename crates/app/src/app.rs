@@ -18,6 +18,7 @@ use crate::controls::{self, Kind};
 use crate::keep::{self, Keeper, Mode, Rescue, Settings};
 use crate::record::Goes;
 use crate::record::Recorder;
+use crate::air::Air;
 use crate::spectrum::Spectrum;
 use crate::updates::{self, Updates};
 use crate::wave::{self, Wave};
@@ -71,6 +72,12 @@ pub struct App {
     /// An export that is distorted, until it is decided what to do about it.
     pub loud: Option<(PathBuf, Target, Made)>,
     pub updates: Updates,
+    /// The live show.
+    pub air: Option<Air>,
+    /// Asks whether to end it.
+    pub ending: bool,
+    /// Where playing began.
+    pub began: u64,
     /// The window about this version is open.
     about: bool,
     rack: Rack,
@@ -137,6 +144,9 @@ impl App {
             board: Board::default(),
             loud: None,
             updates: Updates::default(),
+            air: None,
+            ending: false,
+            began: 0,
             about: false,
             asking: options.ask,
             options,
@@ -304,6 +314,7 @@ impl App {
 
     pub fn start_player(&mut self) {
         self.board.hush();
+        self.began = self.place;
         let rack = self.rack.iter().filter(|(_, r)| r.status() == Status::Ready).map(|(i, r)| (*i, r.clone())).collect();
         let output = OutputSettings { device: self.recorder.settings.output.clone(), ..Default::default() };
         let (to, end) = (self.stretch().1, self.heard().length());
@@ -716,6 +727,7 @@ impl App {
         let ready = self.loading == 0 && !ids.iter().any(|i| state(i) == Some(Status::Loading));
         if ready && std::mem::take(&mut self.options.window) { self.rack.values().for_each(|r| r.show()) }
         self.run_recorder(ready);
+        self.run_air();
         if self.waiting && ready {
             self.waiting = false;
             self.start_player();
@@ -746,7 +758,10 @@ impl App {
         self.watch_hands(ctx);
         self.watch_meters();
         self.keep_work();
-        if ctx.input(|i| i.viewport().close_requested()) && !self.leave && self.keeper.is_some() && self.project != self.saved {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.leave && self.on_air() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.ending = true;
+        } else if ctx.input(|i| i.viewport().close_requested()) && !self.leave && self.keeper.is_some() && self.project != self.saved {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.leaving = true;
         }
@@ -851,6 +866,12 @@ impl App {
                     let _ = std::fs::remove_file(path);
                 }
             }
+        } else if self.ending && self.on_air() {
+            match ask("End the live show?", "Listeners stop hearing you. A recording goes on until you stop it.", &[("Stay on air", "Go on with the show"), ("End it", "Nothing more is sent to the encoder")]) {
+                Some(0) => self.ending = false,
+                Some(_) => self.off_air(),
+                None => {}
+            }
         } else if let Some((file, target, m)) = self.loud.clone() {
             let share = if m.cut < 0.001 { "Some moments are".into() } else { format!("{:.1}% of it is", m.cut * 100.0) };
             let text = format!("{share} over the limit, by up to {:.1} dB. In the file this is cut off, which sounds distorted.\n\nThe file can be made again, turned down as a whole so that everything fits. Or close this and turn down what is too loud: often a plugin behind the one that masters.", m.peak);
@@ -882,6 +903,10 @@ impl App {
 
     /// Runs for tests: play, take a picture, report, quit.
     fn scripted(&mut self, ctx: &egui::Context) {
+        if std::mem::take(&mut self.options.air) {
+            self.recorder.settings.no_air_record = true;
+            self.go_on_air();
+        }
         if let Some(seconds) = self.options.record && self.begun.elapsed().as_secs_f32() < 60.0 {
             if !self.recorded {
                 if !self.recorder.busy() && self.loading == 0 {

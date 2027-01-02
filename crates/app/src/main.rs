@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod air;
 mod app;
 mod automate;
 mod batch;
@@ -34,6 +35,8 @@ pub struct Options {
     pub files: Vec<PathBuf>,
     /// Ids of plugins for the master.
     pub plugins: Vec<String>,
+    /// Send the show to DSP Encoder 2.
+    pub air: bool,
     /// Play the first sound of the soundboard when the playhead is this many seconds on.
     pub hit: Option<f32>,
     /// Open the windows of the plugins as soon as they are ready.
@@ -139,6 +142,7 @@ fn options() -> Result<Options> {
             "--podcast" => o.podcast = true,
             "--safe" => o.safe = true,
             "--window" => o.window = true,
+            "--air" => o.air = true,
             "--hit" => o.hit = Some(next()?.parse()?),
             "--lines" => o.lines = true,
             "--effect" => o.effects.push(next()?.parse()?),

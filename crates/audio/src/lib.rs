@@ -12,7 +12,7 @@ pub use hear::{Heard, Hearing, hurry};
 pub use latency::{RoundTrip, calibrate, round_trip};
 pub use keys::{Keyboards, REST, Struck};
 pub use playback::{Feed, OutputSettings, Playback};
-pub use record::{Event, Input, InputFormat, InputSettings, Take, record, Part};
+pub use record::{Event, Input, InputFormat, InputSettings, Part, Take, Tap, record};
 pub use wav::TakeWriter;
 
 use std::sync::OnceLock;

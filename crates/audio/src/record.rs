@@ -120,6 +120,21 @@ impl BlockFrames {
     }
 }
 
+/// See [`Input::listen`].
+pub struct Tap(Arc<Mutex<rtrb::Consumer<i32>>>);
+
+impl Tap {
+    /// Appends what has come in since: whole frames, all inputs in turns.
+    pub fn read(&self, inputs: usize, out: &mut Vec<f32>) {
+        let Ok(mut tap) = self.0.try_lock() else { return };
+        let n = tap.slots();
+        let Ok(chunk) = tap.read_chunk(n - n % inputs.max(1)) else { return };
+        let (a, b) = chunk.as_slices();
+        out.extend(a.iter().chain(b).map(|s| *s as f32 / 8_388_608.0));
+        chunk.commit_all();
+    }
+}
+
 pub struct Input {
     commands: Option<Sender<Command>>,
     events: Receiver<Event>,
@@ -157,6 +172,14 @@ impl Input {
 
     pub(crate) fn block_frames(&self) -> BlockFrames {
         BlockFrames(self.shared.clone())
+    }
+
+    /// The incoming samples of all inputs, for a mixer. Only one can have them at a time.
+    pub fn listen(&self) -> Tap {
+        // What waited from before is old.
+        let tap = self.tap();
+        if let Ok(mut t) = tap.lock() && let n @ 1.. = t.slots() && let Ok(old) = t.read_chunk(n) { old.commit_all() }
+        Tap(tap)
     }
 
     /// The incoming samples of all inputs, from the moment the lock is held.

@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "aac"
-version = "2.0.15-alpha"
+version = "2.0.16-alpha"
 dependencies = [
  "codec",
  "libloading",
@@ -529,7 +529,7 @@ dependencies = [
 
 [[package]]
 name = "codec"
-version = "2.0.15-alpha"
+version = "2.0.16-alpha"
 
 [[package]]
 name = "codespan-reporting"
@@ -743,7 +743,7 @@ checksum = "0c87e182de0887fd5361989c677c4e8f5000cd9491d6d563161a8f3a5519fc7f"
 
 [[package]]
 name = "dawcast-audio"
-version = "2.0.15-alpha"
+version = "2.0.16-alpha"
 dependencies = [
  "anyhow",
  "cpal",
@@ -755,7 +755,7 @@ dependencies = [
 
 [[package]]
 name = "dawcast-core"
-version = "2.0.15-alpha"
+version = "2.0.16-alpha"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -765,7 +765,7 @@ dependencies = [
 
 [[package]]
 name = "dawcast-engine"
-version = "2.0.15-alpha"
+version = "2.0.16-alpha"
 dependencies = [
  "aac",
  "anyhow",
@@ -789,7 +789,7 @@ dependencies = [
 
 [[package]]
 name = "dawcast-host"
-version = "2.0.15-alpha"
+version = "2.0.16-alpha"
 dependencies = [
  "anyhow",
  "dawcast-core",
@@ -806,6 +806,27 @@ dependencies = [
  "vst3",
  "windows-sys 0.61.2",
  "x11rb",
+]
+
+[[package]]
+name = "directories"
+version = "6.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "16f5094c54661b38d03bd7e50df373292118db60b585c08a411c6d840017fe7d"
+dependencies = [
+ "dirs-sys",
+]
+
+[[package]]
+name = "dirs-sys"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e01a3366d27ee9890022452ee61b2b63a67e6f13f58900b651ff5665f0bb1fab"
+dependencies = [
+ "libc",
+ "option-ext",
+ "redox_users",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -1214,7 +1235,7 @@ checksum = "5905ec755cc8386d7928353e4d356d2be3e89e81e5ca01fe630a1ca4d08dc175"
 
 [[package]]
 name = "flac"
-version = "2.0.15-alpha"
+version = "2.0.16-alpha"
 dependencies = [
  "codec",
 ]
@@ -2012,7 +2033,7 @@ checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
 
 [[package]]
 name = "mc1"
-version = "2.0.15-alpha"
+version = "2.0.16-alpha"
 dependencies = [
  "ebur128",
  "realfft",
@@ -2020,7 +2041,7 @@ dependencies = [
 
 [[package]]
 name = "mcaster1dawcast"
-version = "2.0.15-alpha"
+version = "2.0.16-alpha"
 dependencies = [
  "anyhow",
  "dawcast-core",
@@ -2030,6 +2051,7 @@ dependencies = [
  "egui_kittest",
  "image",
  "mc1",
+ "player-link",
  "rfd",
  "serde",
  "serde_json",
@@ -2122,7 +2144,7 @@ dependencies = [
 
 [[package]]
 name = "mp3"
-version = "2.0.15-alpha"
+version = "2.0.16-alpha"
 dependencies = [
  "codec",
 ]
@@ -2736,7 +2758,7 @@ dependencies = [
 
 [[package]]
 name = "ogg"
-version = "2.0.15-alpha"
+version = "2.0.16-alpha"
 
 [[package]]
 name = "once_cell"
@@ -2745,8 +2767,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
+name = "option-ext"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
+
+[[package]]
 name = "opus"
-version = "2.0.15-alpha"
+version = "2.0.16-alpha"
 dependencies = [
  "codec",
 ]
@@ -2903,6 +2931,15 @@ name = "plain"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
+
+[[package]]
+name = "player-link"
+version = "2.0.16-alpha"
+dependencies = [
+ "directories",
+ "rtrb",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "png"
@@ -3127,6 +3164,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "580c875845b41ecb1564ad1ae4703044cef774145e3d7a94dc2b3fa7c97868fd"
 dependencies = [
  "bitflags 2.13.4",
+]
+
+[[package]]
+name = "redox_users"
+version = "0.5.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "60dc65c0ff1a7ae1294b0c67b9f14baf70b644404010370171787bfac1038fc0"
+dependencies = [
+ "libredox",
+ "thiserror 2.0.30",
 ]
 
 [[package]]
@@ -4117,7 +4164,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vorbis"
-version = "2.0.15-alpha"
+version = "2.0.16-alpha"
 dependencies = [
  "codec",
 ]

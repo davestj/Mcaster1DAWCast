@@ -74,6 +74,8 @@ pub struct Settings {
     pub mode: Mode,
     /// Don't ask for a newer version at the start.
     pub no_updates: bool,
+    /// Live shows aren't recorded.
+    pub no_air_record: bool,
     /// The soundboard a new show begins with.
     pub pads: Vec<Pad>,
 }
@@ -197,7 +199,7 @@ mod tests {
 
     #[test]
     fn settings_come_back_as_toml() {
-        let s = Settings { input: Some("Mic \"one\"".into()), channels: vec![0, 3], output: None, mode: Mode::Podcaster, no_updates: true, pads: vec![Pad { name: "Ding".into(), file: "/a/ding.wav".into() }] };
+        let s = Settings { input: Some("Mic \"one\"".into()), channels: vec![0, 3], output: None, mode: Mode::Podcaster, no_updates: true, no_air_record: true, pads: vec![Pad { name: "Ding".into(), file: "/a/ding.wav".into() }] };
         s.save().unwrap();
         assert!(std::fs::read_to_string(base().join("Settings/settings.toml")).unwrap().contains("channels"));
         assert_eq!(Settings::load(), s);

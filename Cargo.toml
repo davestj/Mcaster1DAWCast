@@ -4,7 +4,7 @@ members = ["crates/*"]
 default-members = ["crates/app"]
 
 [workspace.package]
-version = "2.0.15-alpha"
+version = "2.0.16-alpha"
 edition = "2024"
 rust-version = "1.95"
 authors = ["Dave St. John"]
@@ -17,6 +17,7 @@ dawcast-core = { path = "crates/core" }
 mc1 = { path = "crates/mc1" }
 dawcast-audio = { path = "crates/audio" }
 dawcast-host = { path = "crates/host" }
+player-link = { path = "crates/player-link" }
 dawcast-engine = { path = "crates/engine" }
 aac = { path = "crates/aac" }
 codec = { path = "crates/codec" }
@@ -29,6 +30,7 @@ anyhow = "1"
 base64 = "0.22"
 cpal = "0.18.2"
 eframe = { version = "0.38.1", default-features = false, features = ["wgpu", "default_fonts", "links", "x11", "wayland"] }
+directories = "6"
 ebur128 = "0.1"
 egui_kittest = "0.38.1"
 libloading = "0.8"
