@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use anyhow::{Result, anyhow};
-use dawcast_core::{Control, Insert, Lane, MASTER, Moment, PluginFormat, Project, Track, gain};
+use dawcast_core::{Control, Insert, Lane, MASTER, Meter, Moment, PluginFormat, Project, Track, gain};
 use dawcast_host::Remote;
 use mc1::Effect;
 
@@ -162,8 +162,10 @@ impl Desk {
             past.drain(..past.len().saturating_sub(most));
         }
         let time = from as f64 / f64::from(p.rate);
-        let quarters = time * 2.0;
-        let at = Moment { playing: true, time, quarters, bar: (quarters / 4.0).floor() * 4.0, ..Default::default() };
+        let beats = f64::from(p.tempo.beats.max(1));
+        let quarters = from as f64 / p.tempo.beat(p.rate);
+        let meter = Meter { beats: p.tempo.beats.max(1) as _, unit: 4 };
+        let at = Moment { playing: true, time, tempo: p.tempo.bpm, meter, quarters, bar: (quarters / beats).floor() * beats };
         out.fill(0.0);
         let mut buses: HashMap<u64, Vec<f32>> = p.buses.iter().map(|b| (b.id, vec![0.0; out.len()])).collect();
         let mut problem = None;

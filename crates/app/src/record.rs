@@ -90,7 +90,8 @@ impl Recorder {
     pub fn arm(&mut self) {
         if self.input.is_none() {
             let channels = if self.settings.channels.is_empty() { vec![0, 1] } else { self.settings.channels.clone() };
-            self.input = Some(Input::open(InputSettings { device: self.settings.input.clone(), channels, ..Default::default() }));
+            let buffer = (self.settings.mode == Mode::Guitar).then(|| self.settings.guitar_buffer.unwrap_or(crate::guitar::USUAL));
+            self.input = Some(Input::open(InputSettings { device: self.settings.input.clone(), channels, buffer, ..Default::default() }));
         }
     }
 }
@@ -110,6 +111,7 @@ impl App {
         }
         self.stop();
         self.wave = None;
+        if self.recorder.settings.mode == Mode::Guitar && self.guitar().is_none() { self.add_guitar(false) }
         self.recorder.arm();
         self.recorder.state = State::Waiting;
     }
@@ -188,10 +190,14 @@ impl App {
         }
     }
 
-    /// What is recorded where: in a show everyone with a microphone on a track of their own, otherwise one new track.
+    /// What is recorded where: in a show everyone with a microphone on a track of their own, in a session the guitar, otherwise one new track.
     fn parts(&self) -> Result<Vec<(Part, Option<u64>)>, String> {
-        let talks: Vec<_> = self.project.tracks.iter().filter(|t| t.talks() && !t.inputs.is_empty()).collect();
-        if self.recorder.settings.mode != Mode::Podcaster || talks.is_empty() {
+        let talks: Vec<_> = match self.recorder.settings.mode {
+            Mode::Podcaster => self.project.tracks.iter().filter(|t| t.talks() && !t.inputs.is_empty()).collect(),
+            Mode::Guitar => self.guitar().into_iter().filter(|t| !t.inputs.is_empty()).collect(),
+            _ => Vec::new(),
+        };
+        if talks.is_empty() {
             return Ok(vec![(Part { path: new_take(self.project_file()), channels: Vec::new() }, None)]);
         }
         if let Some(f) = &self.recorder.format
@@ -209,6 +215,9 @@ impl App {
             return self.complain("Nothing was recorded");
         }
         let first = self.recorder.zero.map_or(from as i64, |z| z + (t.started as f64 / 1e9 * f64::from(self.project.rate)).round() as i64);
+        if first + t.frames as i64 <= from as i64 {
+            return self.say("Stopped before the count was over, so nothing was recorded");
+        }
         self.recorder.takes.insert(t.path.clone(), Goes { first, from, track });
         if t.digital_silence {
             self.complain("Only silence was recorded. Check the input, and System Settings, Privacy & Security, Microphone.");

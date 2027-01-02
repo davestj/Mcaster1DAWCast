@@ -26,7 +26,7 @@ impl App {
             let old: Vec<f32> = set.iter().enumerate().map(|(n, v)| if led[n] { about.params[n].value(self.now(Control::Param(id, n as u32))) } else { *v }).collect();
             let (mut values, mut open, mut begins, mut bypass) = (old.clone(), true, false, false);
             let past: Vec<f32> = self.mixer.past.get(&id).into_iter().flatten().copied().collect();
-            let live = Live { past: &past, seen: self.strip_meters().map_or([0.0; 16], |m| m.seen(id)), id };
+            let live = Live { past: &past, seen: self.effect_sees(id), id };
             // Other tracks it could listen to.
             let others: Vec<(u64, String)> = self.project.tracks.iter().filter(|t| t.inserts.iter().all(|i| i.id != id)).map(|t| (t.id, t.name.clone()))
                 .chain(self.project.buses.iter().filter(|b| b.inserts.iter().all(|i| i.id != id)).map(|b| (b.id, format!("Everyone on {}", b.name)))).collect();

@@ -1164,3 +1164,45 @@ fn help_opens_and_finds() {
         assert!(!name.is_empty() && text.len() > 100, "{name}");
     }
 }
+
+/// A guitar with its amp, and everything around it, in windows of all sizes.
+#[test]
+fn a_guitar_session_is_ready_with_one_click() {
+    let mut h = window();
+    click_on(&mut h, "Guitar mode");
+    click_on(&mut h, "New bass session");
+    click_on(&mut h, "Add guitar");
+    let p = h.state().project.clone();
+    assert_eq!(p.tracks.iter().skip(2).map(|t| (t.name.as_str(), t.inputs.clone(), t.inserts.len())).collect::<Vec<_>>(), [("Bass", vec![0], 1), ("Guitar", vec![0], 1)]);
+    assert_ne!(p.tracks[2].inserts[0].values(), p.tracks[3].inserts[0].values(), "a bass needs another amp");
+    assert_eq!(h.state().guitar().map(|t| t.name.clone()).as_deref(), Some("Guitar"));
+    for size in [vec2(1040.0, 560.0) / crate::brand::SCALE, SCREEN] {
+        h.set_size(size);
+        h.run_steps(3);
+        apart(&h, size, false);
+    }
+    click_on(&mut h, "Metronome");
+    click_on(&mut h, "Hear the amp");
+    let s = &h.state().recorder.settings;
+    assert!(s.metronome && s.hear_guitar);
+    assert_eq!((h.state().beat(true).count, h.state().beat(false).count, h.state().beat(false).clicks), (1, 0, true));
+    click_on(&mut h, "Open amp");
+    h.run_steps(3);
+    assert!(h.query_by_label("Microphones").is_some(), "GuitarSmith opens");
+    let id = h.state().project.tracks[3].inserts[0].id;
+    assert_eq!(h.state().mixer.effects, [id]);
+    // Recording goes on the track that is played on, without other modes noticing.
+    h.state_mut().undo();
+    h.state_mut().undo();
+    assert!(h.state().guitar().is_none() && h.state().project.tracks.len() == 2);
+}
+
+#[test]
+fn a_tempo_is_kept_in_the_project() {
+    let mut p = Project::default();
+    assert!(!serde_json::to_string(&p).unwrap().contains("tempo"), "older versions don't know it");
+    p.tempo = dawcast_core::Tempo { bpm: 90.0, beats: 3 };
+    assert!((p.tempo.bar(48_000) - 96_000.0).abs() < 1e-6);
+    let back: Project = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+    assert_eq!(back.tempo, p.tempo);
+}

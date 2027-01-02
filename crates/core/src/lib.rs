@@ -183,6 +183,39 @@ impl Insert {
     }
 }
 
+/// How fast the song is. Its first beat is at the beginning of the project.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Tempo {
+    /// Beats in a minute.
+    pub bpm: f64,
+    /// Beats in a bar.
+    pub beats: u32,
+}
+
+impl Default for Tempo {
+    fn default() -> Self {
+        Self { bpm: 120.0, beats: 4 }
+    }
+}
+
+impl Tempo {
+    pub const RANGE: std::ops::RangeInclusive<f64> = 30.0..=300.0;
+
+    fn is_usual(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Frames of one beat.
+    pub fn beat(&self, rate: u32) -> f64 {
+        60.0 / self.bpm.clamp(*Self::RANGE.start(), *Self::RANGE.end()) * f64::from(rate)
+    }
+
+    /// Frames of a bar.
+    pub fn bar(&self, rate: u32) -> f64 {
+        self.beat(rate) * f64::from(self.beats.max(1))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Project {
     pub version: u32,
@@ -207,11 +240,13 @@ pub struct Project {
     /// The buttons of the soundboard.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pads: Vec<Pad>,
+    #[serde(default, skip_serializing_if = "Tempo::is_usual")]
+    pub tempo: Tempo,
 }
 
 impl Default for Project {
     fn default() -> Self {
-        Self { version: 1, rate: RATE, next: 1, tracks: Vec::new(), buses: Vec::new(), master_gain: 0.0, master: Vec::new(), automation: Vec::new(), tags: Tags::default(), chapters: Vec::new(), notes: String::new(), pads: Vec::new() }
+        Self { version: 1, rate: RATE, next: 1, tracks: Vec::new(), buses: Vec::new(), master_gain: 0.0, master: Vec::new(), automation: Vec::new(), tags: Tags::default(), chapters: Vec::new(), notes: String::new(), pads: Vec::new(), tempo: Tempo::default() }
     }
 }
 

@@ -167,7 +167,7 @@ fn pedals_do_their_jobs() {
 fn the_tuner_hears_all_strings_of_guitar_and_bass() {
     let mut e = (ABOUT.new)(RATE);
     e.set(&values(&[(PEDALS, 1.0)]));
-    for hertz in [41.2, 55.0, 73.42, 82.41, 98.0, 110.0, 146.83, 196.0, 246.94, 329.63] {
+    for hertz in [30.87, 41.2, 55.0, 73.42, 82.41, 98.0, 110.0, 146.83, 196.0, 246.94, 329.63] {
         e.reset();
         let mut sound = pluck(hertz, 0.3, 24_000);
         e.process(sound.as_flattened_mut());

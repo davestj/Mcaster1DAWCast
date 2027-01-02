@@ -14,6 +14,8 @@ pub enum Role {
     Music,
     /// What the soundboard plays.
     Sounds,
+    Guitar,
+    Bass,
 }
 
 /// A button of the soundboard.
@@ -26,6 +28,11 @@ pub struct Pad {
 impl Role {
     pub fn talks(self) -> bool {
         matches!(self, Self::Host | Self::Guest)
+    }
+
+    /// In a guitar session.
+    pub fn strings(self) -> bool {
+        matches!(self, Self::Guitar | Self::Bass)
     }
 }
 

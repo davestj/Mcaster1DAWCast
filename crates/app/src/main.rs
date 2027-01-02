@@ -8,6 +8,7 @@ mod basic;
 mod batch;
 mod board;
 mod effects;
+mod guitar;
 mod help;
 mod keep;
 mod mixer;
@@ -48,6 +49,8 @@ pub struct Options {
     pub safe: bool,
     /// Begin with a new show.
     pub podcast: bool,
+    /// Begins with a guitar session, plugged in.
+    pub guitar: bool,
     /// The icon in the tray also in a run for tests.
     pub tray: bool,
     /// Save a picture of the window and quit.
@@ -145,6 +148,7 @@ fn options() -> Result<Options> {
             "--pick" => o.pick = true,
             "--tray" => o.tray = true,
             "--podcast" => o.podcast = true,
+            "--guitar" => o.guitar = true,
             "--safe" => o.safe = true,
             "--window" => o.window = true,
             "--air" => o.air = true,

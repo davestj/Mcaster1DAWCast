@@ -14,14 +14,14 @@ pub struct Help {
 }
 
 /// Name and text. Lines that begin with "- " are steps or points, others paragraphs.
-pub const TOPICS: [(&str, &str); 13] = [
+pub const TOPICS: [(&str, &str); 15] = [
     ("First steps", "Mcaster1DAWCast records, edits, mixes and masters sound.\n\
         - Press Add files, or drop sound files on the window. Each one gets a track.\n\
         - Press Play, or the space bar. Click the ruler at the top to go to another place.\n\
         - Drag clips to move them, and their ends to make them shorter. Drag the small handles at the top corners for fades.\n\
         - Press Export to make a finished file.\n\
         Nothing you do changes your sound files. Undo takes back every step, as far as you like.\n\
-        The buttons at the top right choose what you see: Basic for the essentials, Pro for music and mastering, Podcaster for shows. Changing between them never changes your project."),
+        The buttons at the top right choose what you see: Basic for the essentials, Pro for music and mastering, Podcaster for shows, Guitar for playing through an amp. Changing between them never changes your project."),
     ("Recording", "- Choose your microphone beside In, at the top. A device with many inputs shows each of them.\n\
         - Press Test and speak. The level should reach green, never red.\n\
         - Put the playhead where the recording should begin, then press Record, or R.\n\
@@ -63,6 +63,20 @@ pub const TOPICS: [(&str, &str); 13] = [
         - The soundboard plays jingles with the keys 1 to 9. They become part of the show while it plays or is recorded.\n\
         - C adds a chapter at the playhead. Players show chapters and your notes.\n\
         - Export episode makes the file at -16 LUFS, the usual loudness of podcasts."),
+    ("Guitar sessions", "Choose Guitar, then a guitar or a bass session.\n\
+        - Put the cable into the instrument input of your audio interface, often called Hi-Z or INST. Choose the interface beside In, at the top, and the input on the right.\n\
+        - Press Plug in, and tune: play one string at a time until it is green.\n\
+        - Press Match my guitar and strum hard for five seconds. Then the amp is driven as by your guitar itself.\n\
+        - Press Hear the amp to play through it. Turn off direct monitoring on the interface, or you hear the clean guitar too.\n\
+        - Delay is the time from the string to your ear. Smaller blocks make it shorter. If it crackles, choose larger ones.\n\
+        - Set the tempo, or tap it. The metronome and the count-in are only for your ears.\n\
+        - Press Record guitar. The clean guitar is recorded, so you can choose another amp afterwards.\n\
+        Recording again over the same place replaces what was there."),
+    ("GuitarSmith", "MC1 - GuitarSmith is an amp with its cabinet, pedals, microphones and room. In a guitar session, press Open amp. On other tracks, add it as an effect.\n\
+        - Amp and room: choose one of six amps, the cabinet and the room, and turn the knobs on the amp itself.\n\
+        - Microphones: drag both in front of the speaker. The middle is brighter, the edge darker, and further away more of the room is heard.\n\
+        - Pedals: press + for a new one, drag a pedal to another place, and step on its switch to turn it on or off. Pedals behind the amp are for echo and room.\n\
+        - Guitar Level fits your guitar to the amp. Match my guitar sets it."),
     ("Live shows", "Live shows go out through Mcaster1 DSP Encoder 2, a program of its own. Open it once by hand, so that it can be found.\n\
         - In the encoder, set up your server, and choose \"A player with our plugin\" as the input.\n\
         - In Podcaster mode, press Go on air. The button turns red when the encoder gets your sound.\n\

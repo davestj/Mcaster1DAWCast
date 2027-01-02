@@ -19,6 +19,7 @@ mod voice;
 
 pub use compressor::reduction;
 pub use equalizer::response;
+pub use pitch::Listener as Tuner;
 pub use see::{answer, tail, wave};
 
 /// An effect for stereo sound. It never allocates, locks or panics while processing.

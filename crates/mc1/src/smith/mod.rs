@@ -230,7 +230,7 @@ impl Smith {
         let v: Vec<f32> = PARAMS.iter().map(|p| p.normal).collect();
         let mut s = Self {
             rate, rig: None, old: None, fade: 1.0, made: None, since: 0, shop: Workshop::open(rate), exact: false,
-            units: std::array::from_fn(|_| pedals::Unit::new(rate)), space: room::Space::new(rate), tuner: Listener::new(rate, 38.0), tunes: false,
+            units: std::array::from_fn(|_| pedals::Unit::new(rate)), space: room::Space::new(rate), tuner: Listener::new(rate, 30.0), tunes: false,
             dry: [0.0; Rig::late()], spot: 0, now: [0.0; 5], to: [0.0; 5], glide: speed(15.0, rate), loud: [0.0; 2], v: Vec::new(),
         };
         s.set(&v);

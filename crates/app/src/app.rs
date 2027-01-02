@@ -19,7 +19,7 @@ use crate::keep::{self, Keeper, Mode, Rescue, Settings};
 use crate::record::Goes;
 use crate::record::Recorder;
 use crate::air::Air;
-use crate::basic;
+use crate::{basic, guitar};
 use crate::help::{self, Help};
 use crate::spectrum::Spectrum;
 use crate::updates::{self, Updates};
@@ -43,7 +43,7 @@ enum News {
 }
 
 pub struct App {
-    options: Options,
+    pub options: Options,
     pub project: Project,
     /// What is on disk, to know whether there is something to save.
     saved: Project,
@@ -63,7 +63,7 @@ pub struct App {
     pub spectrum: Spectrum,
     pub batch: Option<Batch>,
     place: u64,
-    player: Option<Player>,
+    pub player: Option<Player>,
     /// Where playing ends in the wave editor.
     until: u64,
     /// Play as soon as the plugins are ready.
@@ -121,6 +121,8 @@ pub struct App {
     recorded: bool,
     /// Something is typed for a show: the first change is a step of undo, the next ones belong to it.
     pub typing: Option<egui::Id>,
+    /// The guitar that is played right now.
+    pub session: guitar::Session,
     pub tray: Option<crate::tray::Tray>,
 }
 
@@ -197,6 +199,7 @@ impl App {
             leave: false,
             recorded: false,
             typing: None,
+            session: guitar::Session::default(),
             tray: None,
         }
     }
@@ -221,6 +224,11 @@ impl App {
                 t.clips.retain(|c| c.id == w.clip);
                 (t.mute, t.solo) = (false, false);
             });
+        }
+        // A guitar that is played anew doesn't play along with its old self.
+        if let Some(from) = self.recorder.from() {
+            let new = self.guitar().map(|t| t.id).filter(|id| self.recorder.records_on(*id));
+            p.tracks.iter_mut().filter(|t| Some(t.id) == new).for_each(|t| t.clips.retain(|c| c.end() <= from));
         }
         self.under_hand(&mut p);
         p
@@ -302,6 +310,11 @@ impl App {
         self.player.is_some()
     }
 
+    /// The beat that is counted before a recording, and how many there are.
+    pub fn counting(&self) -> Option<(u32, u32)> {
+        self.player.as_ref()?.counting(&self.project.tempo)
+    }
+
     /// Where something new is heard in full, if the tracks are playing.
     pub fn ahead(&self) -> Option<u64> {
         #[cfg(test)]
@@ -326,7 +339,7 @@ impl App {
         // Started behind the selection, it goes on to the end.
         self.until = if self.place < to { to } else { end };
         let silent = self.options.play.is_some() || self.options.record.is_some();
-        match Player::start(&self.heard(), self.sounds.clone(), rack, self.place, &output, if silent { 0.0 } else { 1.0 }) {
+        match Player::start(&self.heard(), self.sounds.clone(), rack, self.place, &output, if silent { 0.0 } else { 1.0 }, self.beat(self.recorder.busy())) {
             Ok(p) => (self.player, self.clipped) = (Some(p), false),
             Err(e) => self.complain(format!("It can't play: {e:#}")),
         }
@@ -732,6 +745,7 @@ impl App {
         let ready = self.loading == 0 && !ids.iter().any(|i| state(i) == Some(Status::Loading));
         if ready && std::mem::take(&mut self.options.window) { self.rack.values().for_each(|r| r.show()) }
         self.run_recorder(ready);
+        self.run_session();
         self.run_air();
         if self.waiting && ready {
             self.waiting = false;
@@ -908,6 +922,11 @@ impl App {
 
     /// Runs for tests: play, take a picture, report, quit.
     fn scripted(&mut self, ctx: &egui::Context) {
+        if std::mem::take(&mut self.options.guitar) {
+            if self.guitar().is_none() { self.add_guitar(false) }
+            self.recorder.settings.mode = Mode::Guitar;
+            self.recorder.arm();
+        }
         if std::mem::take(&mut self.options.basic) { self.recorder.settings.mode = Mode::Basic }
         if std::mem::take(&mut self.options.help) { self.help = Some(Help::default()) }
         if std::mem::take(&mut self.options.air) {
@@ -949,6 +968,7 @@ impl App {
         }
         (self.closing, self.leave) = (true, true);
         let gaps = self.gaps + self.player.as_ref().map_or(0, Player::gaps);
+        if let Some((ms, gaps)) = self.guitar_delay() { println!("guitar: {ms:.1} ms from string to ear, {gaps} gaps") }
         println!("at {:.2} s, missing frames {gaps}, levels {:?}, {}", self.playhead() as f64 / f64::from(self.project.rate), self.levels, self.message.0);
         let Some(file) = self.options.shot.clone() else { return ctx.send_viewport_cmd(egui::ViewportCommand::Close) };
         let (c, once) = (ctx.clone(), Mutex::new(()));
@@ -1121,6 +1141,7 @@ impl App {
             match self.recorder.settings.mode {
                 Mode::Basic => basic::panel(self, ui),
                 Mode::Podcaster => podcast::panel(self, ui),
+                Mode::Guitar => guitar::panel(self, ui),
                 Mode::Pro => self.master(ui),
             }
         });

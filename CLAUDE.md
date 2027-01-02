@@ -10,7 +10,7 @@ mute, solo, recording while the rest plays, choice of devices, mixer with buses 
 as WAV, AIFF, FLAC, ALAC, MP3, M4A, Opus, Vorbis and AAC with tags and cover.
 Wave editor: select, cut, copy, paste, delete, silence, normalize, gain, fades, reverse, DC offset, ends to zero crossings, hearing only the clip,
 spectrum with changes to only some frequencies, marks and regions, a file of each region, many files at once, loudness and true peak.
-MC1 effects: all 45 in Rust, built into the program on all systems, each with a 3D front and a test of its job (`mc1/tests/jobs.rs`), and as VST3 and AU for other programs (`crates/plugins`). Bleed Suppressor and Stinger Bed listen to another track (`Insert.key`).
+MC1 effects: all 46 in Rust, built into the program on all systems, each with a 3D front and a test of its job (`mc1/tests/jobs.rs`), and as VST3 and AU for other programs (`crates/plugins`). Bleed Suppressor and Stinger Bed listen to another track (`Insert.key`).
 The list of plugins filters by maker, type and format; types of installed ones are told from what they say or their names (`find::kind`). A change of plugins or buses restarts playing.
 Automation of faders, pans, sends, our effects and AU/VST3 parameters. Lines stay where they are when clips move; no curves, only straight lines.
 LANDR masters into exported files (2027-01-02: -17.7 to -6.4 LUFS, with Dave's own settings). Open of phase 1: long recordings (later, with an external drive), whether a take lands exactly on the beat (needs a cable or a person).
@@ -57,6 +57,11 @@ Limits for now: every edit renders the whole file again, in the window's thread;
 - Live shows: `engine/src/live.rs` mixes the tracks once more with the microphones in it (`Desk::run_live`), in time with `Player::place_at`;
   `app/src/air.rs` sends that to DSP Encoder 2 through `player-link` (from Mcaster1DSPEncoder2, keep the protocol the same). `--air` in
   test runs, with `MC1ENC_DATA_DIR` set to a folder of their own, or the sound goes to Dave's encoder.
+- `mc1/src/smith`: MC1 - GuitarSmith. `amp` is from Mcaster1Tuner (never change it there): amps worked out from their circuits, built beside
+  the sound by a `Workshop`. `front/src/smith.rs` is its front, `stage.rs` and `stage.wgsl` the 3D scenes. `Effect::exact` is for files.
+- `app/src/guitar.rs`: Guitar Mode. `engine/src/through.rs` plays the input through the effects of the track, beside the player; the clean
+  guitar is recorded. Metronome and count-in are in `Player` (`Beat`), only for the ear. `Project::tempo` is the song's. `--guitar` in test runs
+  prints the delay.
 - `app/src/basic.rs`: Basic mode, without mixer and automation. `app/src/help.rs`: the guide; every new control or key goes into it.
   `--basic` and `--help-window` in test runs.
 - `core/src/automation.rs`: lines of points (`Control`, `Lane`); `desk.rs` follows them every 64 frames, plugins in other processes every block;

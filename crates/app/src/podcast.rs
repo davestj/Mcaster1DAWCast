@@ -130,12 +130,13 @@ impl App {
     pub fn modes(&mut self, ui: &mut Ui) {
         let mut mode = self.recorder.settings.mode;
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            let wide = (ui.available_width() - 8.0) / 3.0;
-            for (m, name, tip) in [(Mode::Basic, "Basic", "Record, cut, clean up and export, with large buttons"), (Mode::Pro, "Pro", "Music and mastering: the master and its plugins"), (Mode::Podcaster, "Podcaster", "Shows with host, guests and music: microphones, chapters, notes and loudness")] {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            let all = ui.available_width() - 9.0;
+            // Longer names need more room.
+            for (m, name, share, tip) in [(Mode::Basic, "Basic", 0.22, "Record, cut, clean up and export, with large buttons"), (Mode::Pro, "Pro", 0.19, "Music and mastering: the master and its plugins"), (Mode::Podcaster, "Podcaster", 0.33, "Shows with host, guests and music: microphones, chapters, notes and loudness"), (Mode::Guitar, "Guitar", 0.26, "Play guitar or bass through an amp: tuner, click and recording")] {
                 let on = mode == m;
-                let b = egui::Button::new(brand::heading(name, 13.0).color(if on { brand::NAVY } else { brand::TEXT })).fill(if on { brand::GOLD } else { brand::ACCENT_BG });
-                let r = ui.add_sized([wide, 26.0], b).on_hover_text(tip);
+                let b = egui::Button::new(brand::heading(name, 12.0).color(if on { brand::NAVY } else { brand::TEXT })).fill(if on { brand::GOLD } else { brand::ACCENT_BG });
+                let r = ui.add_sized([all * share, 26.0], b).on_hover_text(tip);
                 brand::name(ui, &r, &format!("{name} mode"));
                 if r.clicked() { mode = m }
             }

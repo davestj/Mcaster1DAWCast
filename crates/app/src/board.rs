@@ -90,7 +90,7 @@ impl App {
         p.add_file(&pad.file, length, 0);
         let sounds: Sounds = self.sounds.iter().filter(|(s, _)| s.file == pad.file).map(|(k, v)| (k.clone(), v.clone())).collect();
         let output = OutputSettings { device: self.recorder.settings.output.clone(), ..Default::default() };
-        match Player::start(&p, sounds, Rack::new(), 0, &output, 1.0) {
+        match Player::start(&p, sounds, Rack::new(), 0, &output, 1.0, dawcast_engine::Beat::default()) {
             Ok(player) => self.board.alone = Some((player, pad.file, length)),
             Err(e) => self.complain(format!("It can't play: {e:#}")),
         }
